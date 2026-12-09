@@ -1,0 +1,112 @@
+# Microsoft 365 tenant assessment
+
+[![test](https://github.com/williams1787/m365-tenant-assessment/actions/workflows/test.yml/badge.svg)](https://github.com/williams1787/m365-tenant-assessment/actions/workflows/test.yml)
+
+**What it is:** a read-only PowerShell assessment of a Microsoft 365 tenant's security. It runs 18
+checks through Microsoft Graph (MFA, admin roles, legacy authentication, guests, app consent, app
+secrets, SharePoint sharing, Intune devices, Secure Score) and writes a Markdown report: what passed,
+what didn't, and what to do about it, with a link to Microsoft's guidance for each.
+
+**Why I built it:** the first question on any tenant is "where do we stand?". Answering it by clicking
+through five admin centres takes a day and is never done the same way twice. This answers it in a
+couple of minutes, the same way every time, without changing anything, so it can be run on a
+customer's tenant on day one and again after the fixes to show progress.
+
+**What it shows:** Entra ID, Conditional Access, Intune and Microsoft 365 security knowledge,
+Microsoft Graph, least-privilege read-only access, PowerShell module design, and testing against a
+fake tenant. It pairs with [entra-ca-baseline](https://github.com/williams1787/entra-ca-baseline):
+assess here, then fix MFA and legacy authentication with that baseline.
+
+See [docs/sample-report.md](docs/sample-report.md) for a full report from the test tenant.
+
+---
+
+## Run it
+
+```powershell
+Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+./Invoke-Assessment.ps1 -TenantName Contoso
+```
+
+It signs in with delegated, **read-only** permissions (an admin consents once), prints the results,
+and writes `reports/assessment-<date>.md`. Sign in as a **Global Reader**, which sees everything here
+without being able to change anything.
+
+Or use the module directly:
+
+```powershell
+Import-Module ./TenantAssessment
+Connect-TenantAssessment
+$r = Invoke-TenantAssessment                     # -Only IDN-01, IDN-02 or -Skip DEV-01 to choose
+$r | Where-Object Status -in Fail, Warn | Format-Table Id, Title, Detail
+$r | ConvertTo-TenantAssessmentReport -TenantName Contoso | Set-Content contoso.md
+```
+
+**Personal data:** results hold counts only. `-IncludeNames` adds the accounts behind each finding
+(who has no MFA, which guests are stale) so they can be fixed; treat a report with names as personal
+data and keep it out of anything shared.
+
+## The checks
+
+| Id | Check | Pass when | Cyber Essentials |
+| --- | --- | --- | :---: |
+| IDN-01 | MFA is enforced for all users | Security Defaults, or an enabled CA policy for all users and apps | yes |
+| IDN-02 | Users registered for MFA | 95% or more (warn from 80%) | yes |
+| IDN-03 | Admins registered for MFA | every admin | yes |
+| IDN-04 | Legacy authentication is blocked | Security Defaults, or an enabled CA block policy | yes |
+| IDN-05 | Weak MFA methods are off | SMS and voice disabled | |
+| IDN-06 | Inactive member accounts | none idle for 90 days | yes |
+| IDN-07 | Password expiry | passwords don't expire (NCSC and Microsoft advice) | |
+| PRV-01 | Number of Global Administrators | two to four | yes |
+| PRV-02 | Separate admin accounts | no admin role on a licensed, everyday account | yes |
+| EXT-01 | Who can invite guests | admins and Guest Inviters only | |
+| EXT-02 | Inactive guest accounts | none idle for 90 days | |
+| APP-01 | Users can consent to apps | no consent, or verified publishers and low-risk only | |
+| APP-02 | Users can register apps | admins and app developers only | |
+| APP-03 | App secrets and certificates | none expired or expiring within 30 days | |
+| DAT-01 | SharePoint and OneDrive sharing | no "Anyone" links | |
+| DEV-01 | Intune device compliance | 95% or more compliant | yes |
+| DEV-02 | Supported Windows versions | no Windows 10; Windows 11 24H2 or later | yes |
+| SCO-01 | Microsoft Secure Score | for information | |
+
+A report reads Fail, Warn, Pass or Info for each, and **Error** when a check couldn't run (a missing
+permission, or a licence the tenant doesn't have), so one gap never stops the rest.
+
+## Permissions and licences
+
+All delegated and read-only: `Policy.Read.All`, `AuditLog.Read.All`, `User.Read.All`,
+`RoleManagement.Read.Directory`, `Application.Read.All`, `Domain.Read.All`,
+`SecurityEvents.Read.All`, `SharePointTenantSettings.Read.All`,
+`DeviceManagementManagedDevices.Read.All`.
+
+The MFA registration report and sign-in activity need **Entra ID P1** (in Microsoft 365 Business
+Premium, E3/E5 and A3/A5). The device checks need Intune. Without them, those checks show as Error and
+the rest still run.
+
+## How it's built
+
+- One function, `Invoke-TAGraph`, talks to Graph, and it can only send GET. A test reads the module's
+  source and fails if anything else could write.
+- Each Graph URL is fetched once per run and cached, so checks that share data (users, the
+  authorisation policy) don't repeat calls. Paged results are followed to the end.
+- Each check is a small block of data (id, title, recommendation, Microsoft link, and the logic), so
+  adding one is a few lines.
+
+## Tests
+
+```powershell
+Invoke-Pester ./tests
+```
+
+39 tests against a made-up Contoso tenant with a realistic mix of good and bad settings: every check's
+result and wording, Security Defaults versus Conditional Access, report-only policies, risk-based
+policies that don't count as MFA for everyone, authentication strengths, paging, a 403 on one check,
+names only when asked for, and the report's layout. CI runs them, plus PSScriptAnalyzer, on each push.
+
+## Notes
+
+- This assesses settings, not behaviour: it won't spot a compromised account. Pair it with the sign-in
+  and risk reports in Entra ID.
+- Thresholds (95%, 90 days, two to four Global Admins) follow Microsoft's guidance; change them in the
+  module to suit.
+- Written from scratch, based on the checks I run at work, with no organisation-specific details.
