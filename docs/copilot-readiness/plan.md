@@ -7,8 +7,10 @@ the ones Microsoft asks in its
 is content overshared, is sensitive content labelled, does DLP stop Copilot using it, and is old
 content cleared away.
 
-Status: **plan and test fixtures only**. Nothing here has been run against a real tenant. Every
-API, cmdlet, permission and licence below was checked against Microsoft Learn in December 2026.
+Status: **the Graph checks are built** (CPR-01 SharePoint part, 04–08, 10), tested against the
+made-up tenants below; the PowerShell-based checks come next. Nothing here has been run against a
+real tenant. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
+December 2026.
 
 ## How it fits the existing tool
 
@@ -34,20 +36,29 @@ API, cmdlet, permission and licence below was checked against Microsoft Learn in
 | CPR-02 | Default sharing link type and permission | A default of "People in your organization" makes every share an org-wide grant Copilot can use | `Get-SPOTenant` `DefaultSharingLinkType`, `DefaultLinkPermission` | SharePoint Administrator (optional) | none | Pass: Direct (specific people) and View. Warn: Internal or Edit. Fail: AnonymousAccess, or None (Learn: falls back to the most permissive link) |
 | CPR-03 | "Anyone" links expire | Old Anyone links stay live for ever unless an expiry is set | `Get-SPOTenant` `RequireAnonymousLinksExpireInDays` | SharePoint Administrator (optional) | none | Pass: Anyone off, or 1–30 days. Warn: 31–730 days. Fail: 0 (no expiry) with Anyone on |
 | CPR-04 | Public Microsoft 365 groups and Teams | Everyone in the organisation can read a public group's files, so Copilot can draw on them for anyone | Graph v1.0 `GET /groups?$filter=groupTypes/any(c:c eq 'Unified')&$select=id,displayName,visibility,resourceProvisioningOptions&$expand=owners($select=id)` | GroupMember.Read.All | none | Pass: none public. Warn: up to 10%. Fail: over 10% |
-| CPR-05 | Guest access | Guests with member-level directory access, or in every group, widen who can see what | Graph v1.0 `GET /groupSettings` (`Group.Unified`: `AllowGuestsToAccessGroups`, `AllowToAddGuests`) and `GET /policies/authorizationPolicy` (`guestUserRoleId`) | GroupSettings.Read.All, Policy.Read.All | none | Pass: guest role is Guest User (`10dae51f-…`) or Restricted Guest User (`2af84b1e-…`). Warn: guests have the same access as members (`a0b1b346-…`) |
+| CPR-05 | Guest access | Guests with member-level directory access, or in every group, widen who can see what | Graph v1.0 `GET /groupSettings` (`Group.Unified`: `AllowGuestsToAccessGroups`, `AllowToAddGuests`) and `GET /policies/authorizationPolicy` (`guestUserRoleId`) | GroupSettings.Read.All, Policy.Read.All | none | Pass: guests limited (`10dae51f-…`) or restricted (`2af84b1e-…`), and only admins can add guests to groups (or guests can't use groups). Warn: group owners can add guests. Fail: guests have the same directory access as members (`a0b1b346-…`) |
 | CPR-06 | Ownerless groups and Teams | Nobody reviews access to a group without an owner | Same call as CPR-04 (`owners` expanded) | GroupMember.Read.All | none | Pass: none. Warn: up to 5%. Fail: over 5% |
 | CPR-07 | Inactive sites | Stale content gives Copilot stale answers and keeps old permissions alive | Graph **beta** `GET /reports/getSharePointSiteUsageDetail(period='D180')?$format=application/json` (`lastActivityDate`); v1.0 `GET /admin/reportSettings` | Reports.Read.All, ReportSettings.Read.All | none | Pass: under 10% of sites with no activity in 180 days. Warn: 10–25%. Fail: over 25% |
 | CPR-08 | Sensitivity labels exist | Labels are how Purview and DLP tell Copilot what is sensitive | Graph v1.0 `GET /security/dataSecurityAndGovernance/sensitivityLabels` (`isEnabled`, `applicableTo`) | SensitivityLabel.Read | Microsoft 365 E3/A3/Business Premium (manual labels) | Pass: 3 or more enabled labels. Warn: 1–2. Fail: none |
 | CPR-09 | Labels are published | A label nobody can see is never applied | `Get-LabelPolicy` (`Mode`, `DistributionStatus`, `Labels`) | Global Reader (Security & Compliance app-only) | E3/A3/Business Premium | Pass: an enforced, distributed policy publishes labels to everyone. Warn: scoped to some users or not distributed. Fail: no policy |
-| CPR-10 | Labels for groups and sites | Container labels set privacy and sharing for whole Teams and sites | Graph v1.0 `GET /groupSettings` (`EnableMIPLabels`); `Get-Label` (`ContentType` includes `Site, UnifiedGroup`) | GroupSettings.Read.All; Global Reader | E3/A3/Business Premium; Entra ID P1 for group settings | Pass: enabled and a site/group label exists. Warn: enabled, no such label. Fail: not enabled |
+| CPR-10 | Labels for groups and sites | Container labels set privacy and sharing for whole Teams and sites | Graph v1.0 `GET /groupSettings` (`EnableMIPLabels`) and the labels from CPR-08 (`applicableTo` includes `site` or `unifiedGroup`) | GroupSettings.Read.All, SensitivityLabel.Read | E3/A3/Business Premium; Entra ID P1 | Pass: enabled and a site/group label exists. Warn: enabled, no such label. Fail: not enabled |
 | CPR-11 | DLP policies exist and are enforced | Policies in test mode don't stop anything | `Get-DlpCompliancePolicy` (`Mode`: Enable, TestWithNotifications, TestWithoutNotifications, Disable) | Global Reader | E3/A3 for Exchange, SharePoint and OneDrive DLP | Pass: at least one in `Enable`. Warn: only test modes. Fail: none |
 | CPR-12 | DLP covers Microsoft 365 Copilot | The "Microsoft Copilot, Copilot Chat, and Copilot Cowork" location stops Copilot processing labelled content and sensitive prompts | `Get-DlpCompliancePolicy` (Copilot location `470f2276-e011-4e9d-a6ec-20768be3a4b0`, enforcement plane `CopilotExperiences`) | Global Reader | Microsoft 365 Copilot; E5/A5 for label conditions | Pass: an enforced Copilot policy. Warn: test mode only. Fail: none |
 | CPR-13 | Retention, including Copilot interactions | Keeps what must be kept, deletes what shouldn't linger, and covers Copilot prompts and responses | `Get-RetentionCompliancePolicy -DistributionDetail`; `Get-AppRetentionCompliancePolicy` (`Applications` includes `User:M365Copilot`) | Global Reader | E3/A3; Copilot interactions need a Copilot licence | Pass: enabled policies for SharePoint, OneDrive and Exchange, and one for Microsoft Copilot experiences. Warn: Copilot covered only by a legacy "Teams chats and Copilot interactions" policy (stops covering Copilot on 15 January 2027). Fail: none |
 | CPR-14 | Unified audit log is on | Without it there is no record of Copilot prompts or what they touched | `Get-AdminAuditLogConfig` in **Exchange Online** PowerShell (`UnifiedAuditLogIngestionEnabled`) | Global Reader (Exchange Online app-only) | none | Pass: True. Fail: False |
 | CPR-15 | Restricted Content Discovery | Keeps chosen sites out of Copilot and org-wide search while their permissions are fixed | `Get-SPOSite` (`RestrictContentOrgWideSearch`); `Get-SPOTenantRestrictedSearchMode` | SharePoint Administrator (optional) | Microsoft 365 Copilot or SharePoint Advanced Management | Info: number of sites restricted. Warn: Restricted SharePoint Search still on (retiring) |
 
-The Copilot licence is read once from Graph v1.0 `GET /subscribedSkus` (LicenseAssignment.Read.All):
-a subscribed SKU with the `M365_COPILOT_BUSINESS_CHAT` service plan counts.
+Licences are read once per run from Graph v1.0 `GET /subscribedSkus` (LicenseAssignment.Read.All),
+as the service plans of enabled subscriptions (Learn's "Product names and service plan identifiers
+for licensing"):
+
+| Licence | Service plans that count |
+|---|---|
+| Microsoft 365 Copilot | `M365_COPILOT_BUSINESS_CHAT` (in `Microsoft_365_Copilot` and `Microsoft_365_Copilot_EDU`) |
+| Sensitivity labels | `MIP_S_CLP1`, `MIP_S_CLP2`, `RMS_S_PREMIUM`, `RMS_S_PREMIUM2` (E3/E5, A3/A5, Business Premium) |
+| Entra ID P1 | `AAD_PREMIUM`, `AAD_PREMIUM_P2` |
+
+If the subscriptions can't be read, every check runs and its own result stands.
 
 ## Where Microsoft Learn differs from the brief
 
@@ -95,12 +106,21 @@ a subscribed SKU with the `M365_COPILOT_BUSINESS_CHAT` service plan counts.
     role; certificates must use a CSP key, not CNG.
 14. **Parameters, not flags.** It's PowerShell, so the scan options are `-ScanSharing`,
     `-MaxSites` and `-RedactSiteNames`.
+15. **Label scopes are in Graph after all** (found in Phase 2). The v1.0 label's `applicableTo`
+    includes `site` and `unifiedGroup`, so CPR-10 needs no `Get-Label`; Phase 3 only adds
+    `Get-LabelPolicy` for CPR-09.
+16. **Business Premium has no `MIP_S_CLP1`.** It brings labels through `RMS_S_PREMIUM` (Azure
+    Information Protection P1), so the labels licence counts that plan too. `O365_BUSINESS_PREMIUM`
+    is the string id of Business *Standard*; the wide-open fixture now uses `SPB`.
+17. **Group.Unified defaults.** With no settings object, Microsoft's defaults apply:
+    `AllowGuestsToAccessGroups` and `AllowToAddGuests` are true, `EnableMIPLabels` false. Only
+    `AllowGuestsToAccessGroups` works without Entra ID P1.
 
 ## What app-only Graph can't read
 
 | Needed for | Use instead |
 |---|---|
-| Label policies (CPR-09), label scopes (CPR-10) | Security & Compliance PowerShell `Get-LabelPolicy`, `Get-Label` |
+| Label policies (CPR-09) | Security & Compliance PowerShell `Get-LabelPolicy` |
 | DLP (CPR-11, CPR-12), retention (CPR-13) | Security & Compliance PowerShell |
 | Unified audit log setting (CPR-14) | Exchange Online PowerShell |
 | Default links, Anyone expiry, OneDrive sharing, Restricted Content Discovery (CPR-01–03, CPR-15) | SharePoint Online PowerShell (SharePoint Administrator) |
@@ -128,11 +148,11 @@ All names and domains are made up (`.example`).
 
 ## Phases
 
-1. Plan and fixtures (this change).
-2. Graph checks: CPR-01 (SharePoint part), 04–08, 10 (group setting part), the licence lookup,
-   **Not assessed**, optional certificate sign-in, permissions in the README.
-3. Purview, Exchange Online and SharePoint PowerShell: CPR-01 (OneDrive part), 02, 03, 09, 10
-   (label scope), 11–15; the `Get-*`-only cmdlet wrapper; roles in the README.
+1. Plan and fixtures (done).
+2. Graph checks: CPR-01 (SharePoint part), 04–08, 10, the licence lookup, **Not assessed**,
+   optional certificate sign-in, permissions in the README (done).
+3. Purview, Exchange Online and SharePoint PowerShell: CPR-01 (OneDrive part), 02, 03, 09,
+   11–15; the `Get-*`-only cmdlet wrapper; roles in the README.
 4. Optional oversharing scan (`-ScanSharing`): per-site link counts and Everyone grants, top 20
    riskiest sites, `-MaxSites`, `-RedactSiteNames`, progress and resume. No file names in output.
 5. Readiness report: Ready / Ready with conditions / Not ready, with the rule shown; findings in

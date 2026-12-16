@@ -83,6 +83,42 @@ The MFA registration report and sign-in activity need **Entra ID P1** (in Micros
 Premium, E3/E5 and A3/A5). The device checks need Intune. Without them, those checks show as Error and
 the rest still run.
 
+## Copilot readiness (in progress)
+
+A second set of read-only checks asks whether the tenant is safe to switch on Microsoft 365
+Copilot and agents. Copilot answers from whatever a user can already open, so these look for
+oversharing, missing sensitivity labels and stale content. The plan, with every check, is in
+[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). The Graph checks are built;
+checks that need Purview, Exchange Online or SharePoint PowerShell, and the readiness report, come
+next. Tested against made-up fixture data only.
+
+```powershell
+Import-Module ./TenantAssessment
+Connect-CopilotReadiness                          # delegated, as a Global Reader
+Invoke-CopilotReadiness | Format-Table Id, Status, Title, Detail -Wrap
+```
+
+Or app-only with a certificate:
+`Connect-CopilotReadiness -TenantId <tenant> -ClientId <app id> -CertificateThumbprint <thumbprint>`
+(the thumbprint reads the Windows certificate store; elsewhere pass `-Certificate`).
+
+| Id | Check | Graph API | Permission | Licence |
+| --- | --- | --- | --- | --- |
+| CPR-01 | External sharing level (SharePoint) | `GET /admin/sharepoint/settings` | SharePointTenantSettings.Read.All | |
+| CPR-04 | Public Microsoft 365 groups and Teams | `GET /groups` (Microsoft 365 groups, owners expanded) | GroupMember.Read.All | |
+| CPR-05 | Guest access | `GET /groupSettings`, `GET /policies/authorizationPolicy` | GroupSettings.Read.All, Policy.Read.All | |
+| CPR-06 | Ownerless groups and Teams | `GET /groups` (as CPR-04) | GroupMember.Read.All | |
+| CPR-07 | Inactive sites (no activity for 180 days) | beta `GET /reports/getSharePointSiteUsageDetail`, `GET /admin/reportSettings` | Reports.Read.All, ReportSettings.Read.All | |
+| CPR-08 | Sensitivity labels exist | `GET /security/dataSecurityAndGovernance/sensitivityLabels` | SensitivityLabel.Read | E3/E5, A3/A5 or Business Premium |
+| CPR-10 | Labels for groups and sites | `GET /groupSettings`, labels as CPR-08 | GroupSettings.Read.All, SensitivityLabel.Read | as CPR-08, plus Entra ID P1 |
+| | Licence lookup (all checks) | `GET /subscribedSkus` | LicenseAssignment.Read.All | |
+
+Every permission is the read-only one Microsoft Learn names as least privileged, delegated or
+application. When the tenant lacks a check's licence, the check reads **Not assessed – needs
+&lt;licence&gt;** instead of failing, and makes none of its own Graph calls. A check that can't run (a missing
+permission) reads **Error** with the reason, and the rest carry on. Throttling is handled the same
+way as the main assessment: the Graph PowerShell SDK waits for `Retry-After`.
+
 ## How it's built
 
 - One function, `Invoke-TAGraph`, talks to Graph, and it can only send GET. A test reads the module's
@@ -101,7 +137,12 @@ Invoke-Pester ./tests
 39 tests against a made-up Contoso tenant with a realistic mix of good and bad settings: every check's
 result and wording, Security Defaults versus Conditional Access, report-only policies, risk-based
 policies that don't count as MFA for everyone, authentication strengths, paging, a 403 on one check,
-names only when asked for, and the report's layout. CI runs them, plus PSScriptAnalyzer, on each push.
+names only when asked for, and the report's layout.
+
+The Copilot readiness checks have their own tests against three made-up tenants (locked down, a
+typical school, wide open): every check against every tenant, the Not assessed path when a licence
+is missing, paging, caching, a 403 on one check and names only when asked for. CI runs all the
+tests, plus PSScriptAnalyzer, on each push.
 
 ## Notes
 
