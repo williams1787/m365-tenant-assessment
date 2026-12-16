@@ -7,8 +7,9 @@ the ones Microsoft asks in its
 is content overshared, is sensitive content labelled, does DLP stop Copilot using it, and is old
 content cleared away.
 
-Status: **all 15 checks, the sharing scan and the readiness report are built** (phases 2-5),
-tested against the made-up tenants below; the README rewrite and the test-tenant guide come next. Nothing here has been run against a
+Status: **built** (phases 1-6): all 15 checks, the sharing scan, the readiness report, the README
+and [a guide to running it on a test tenant](../run-against-a-test-tenant.md). Tested against the
+made-up tenants below. Nothing here has been run against a
 real tenant. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
 December 2026.
 
@@ -164,6 +165,12 @@ If the subscriptions can't be read, every check runs and its own result stands.
     full on every report so a reader can disagree with it.
 30. **Ownerless groups sit under lifecycle.** Learn files ownership under site lifecycle management, so
     CPR-06 is a lifecycle finding and doesn't make a tenant Not ready on its own.
+31. **A free test tenant isn't a given** (found in Phase 6). The Microsoft 365 Developer Program's E5
+    sandbox is limited to Visual Studio Professional or Enterprise subscribers, some partners and
+    Premier or Unified Support customers. The guide says so and offers a small tenant of your own instead.
+32. **SharePoint Online PowerShell is Windows-only under PowerShell 7.** Learn says to import it with
+    `-UseWindowsPowerShell`. The guide says to connect with a certificate thumbprint rather than a
+    certificate object when it is loaded that way.
 
 ## What app-only Graph can't read
 
@@ -206,4 +213,4 @@ All names and domains are made up (`.example`).
    riskiest sites, `-MaxSites`, `-RedactSiteNames`, progress and resume. No file names in output. (done; CPR-16)
 5. Readiness report: Ready / Ready with conditions / Not ready, with the rule shown; findings in
    Microsoft's order (oversharing, labels, DLP, lifecycle); quick wins; samples in `/samples/`. (done)
-6. README for readers and `docs/run-against-a-test-tenant.md`.
+6. README for readers and `docs/run-against-a-test-tenant.md`. (done)
