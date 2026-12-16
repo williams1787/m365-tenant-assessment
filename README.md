@@ -88,8 +88,8 @@ the rest still run.
 A second set of read-only checks asks whether the tenant is safe to switch on Microsoft 365
 Copilot and agents. Copilot answers from whatever a user can already open, so these look for
 oversharing, missing sensitivity labels and stale content. The plan, with every check, is in
-[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). All 15 checks are built; the
-optional sharing scan and the readiness report come next. Tested against made-up fixture data only.
+[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). All 15 checks and the optional
+sharing scan are built; the readiness report comes next. Tested against made-up fixture data only.
 
 ```powershell
 Import-Module ./TenantAssessment
@@ -166,6 +166,54 @@ module or role also reads **Not assessed**, with the reason. Any other failure r
 the reason, and the rest carry on. Throttling is handled the same way as the main assessment: the
 Graph PowerShell SDK waits for `Retry-After`.
 
+### Optional sharing scan (`-ScanSharing`)
+
+Off by default. The settings checks say what users *could* share; the scan counts what they
+*have* shared, site by site, and adds a sixteenth result, CPR-16, with the 20 riskiest sites.
+
+```powershell
+Connect-CopilotReadiness -TenantId <tenant id> -ClientId <app id> -CertificateThumbprint <thumbprint>
+Invoke-CopilotReadiness -ScanSharing -MaxSites 200 -RedactSiteNames -ResumeFile ./scan.resume.json
+(Invoke-CopilotReadiness -Only CPR-16 -ScanSharing).Scan.TopSites | Format-Table
+```
+
+| Step | Graph API (v1.0) | Application permission |
+| --- | --- | --- |
+| List sites (OneDrive accounts left out) | `GET /sites/getAllSites` | Sites.Read.All |
+| Each site's libraries | `GET /sites/{id}/drives` | Sites.Read.All |
+| Where sharing starts in each library | `GET /drives/{id}/root/delta` with `Prefer: hierarchicalsharing` | Files.Read.All |
+| The links and grants on those items | `GET /drives/{id}/items/{id}/permissions` | Files.Read.All |
+
+- **App-only only.** Listing every site has no delegated permission, so the scan needs a
+  certificate sign-in. Without one, CPR-16 reads Not assessed.
+- **What it counts:** Anyone links, organisation-wide links and specific-people links, and grants
+  to *Everyone* or *Everyone except external users*. A permission inherited from a parent folder is
+  counted once, where it starts.
+- **How sites are ranked:** score = 5 × Anyone links + 4 × Everyone grants + 2 × organisation-wide
+  links. The rule is printed with the results.
+- **No file names or content, ever.** Every request uses `$select` to ask only for ids and sharing
+  details, so names are never sent to the tool. Nothing about an item is kept beyond the counts.
+  A test plants file names in the fixtures and fails if any reaches the output or the resume file.
+- **`-MaxSites`** scans an even sample across the site list and says it is a sample.
+  **`-RedactSiteNames`** shows each site as `Site` and the first eight characters of a SHA-256 of its
+  id, instead of its address.
+- **Throttling:** on a 429 or 503 the scan waits for `Retry-After`, or 2, 4, 8 … seconds (at most 60)
+  when there is none, and stops after six attempts. A site that still fails is listed as not
+  scanned and the rest carry on. Progress shows site by site.
+- **`-ResumeFile`** saves progress after each site: site ids and counts, no addresses. Run the same
+  command again and finished sites are skipped. A file from a different set of sites is ignored
+  with a warning. It is git-ignored (`*.resume.json`); delete it when you're done.
+
+Two things Microsoft Learn doesn't settle, so treat them as limits:
+
+- **Everyone and Everyone except external users.** Learn doesn't document how they appear in
+  Graph. The scan matches SharePoint's claim names (`spo-grid-all-users`, `c:0(.s|true`) and display
+  names, which is an inference.
+- **Permissions.** The delta page says an app that processes permission *changes* needs
+  Sites.FullControl.All. This scan reads the current state with read-only permissions, the
+  least-privileged ones Learn lists for each call. If Graph hides some permissions from a read-only
+  app, the counts will be low, not high.
+
 ## How it's built
 
 - One function, `Invoke-TAGraph`, talks to Graph, and it can only send GET. A test reads the module's
@@ -189,8 +237,19 @@ names only when asked for, and the report's layout.
 The Copilot readiness checks have their own tests against three made-up tenants (locked down, a
 typical school, wide open): every check against every tenant, the Not assessed path when a licence,
 connection, module or role is missing, paging, caching, a 403 on one check, the cmdlet wrapper
-refusing anything but its `Get-` list, and names only when asked for. Graph and every cmdlet are
-mocked: no test calls Microsoft 365. CI runs all the tests, plus PSScriptAnalyzer, on each push.
+refusing anything but its `Get-` list, and names only when asked for. The sharing scan is tested on
+made-up sites:
+- counts by scope, and Everyone grants
+- the top 20 and its order
+- paging
+- `-MaxSites` and `-RedactSiteNames`
+- 429 and 503 handling, with and without `Retry-After`
+- giving up on one site
+- progress
+- resume, including a file for different sites
+- no file names in any output
+
+Graph and every cmdlet are mocked: no test calls Microsoft 365. CI runs all the tests, plus PSScriptAnalyzer, on each push.
 
 ## Notes
 

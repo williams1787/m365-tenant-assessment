@@ -1,3 +1,4 @@
 reports/
 *.private.md
 testResults.xml
+*.resume.json

@@ -7,8 +7,8 @@ the ones Microsoft asks in its
 is content overshared, is sensitive content labelled, does DLP stop Copilot using it, and is old
 content cleared away.
 
-Status: **all 15 checks are built** (Graph in phase 2, PowerShell in phase 3), tested against the
-made-up tenants below; the sharing scan and the report come next. Nothing here has been run against a
+Status: **all 15 checks and the sharing scan are built** (phases 2-4), tested against the
+made-up tenants below; the readiness report comes next. Nothing here has been run against a
 real tenant. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
 December 2026.
 
@@ -138,6 +138,23 @@ If the subscriptions can't be read, every check runs and its own result stands.
     gated, on the Copilot licence. CPR-15 is gated on Copilot only, not on SharePoint Advanced
     Management bought on its own: the tool doesn't look up SAM's service plan, so a tenant with SAM
     but no Copilot reads Not assessed for it.
+23. **Scanning permissions needs more than read, says Learn** (found in Phase 4). The delta page
+    says an app must request `Sites.FullControl.All` "to process permissions correctly", in the
+    section on `Prefer: deltashowsharingchanges`. The scan uses neither that header nor that
+    permission: it reads the current state with Sites.Read.All and Files.Read.All, the least
+    privileged Learn lists for getAllSites, drives, delta and list permissions. The README says the
+    counts may be low if Graph hides permissions from a read-only app.
+24. **List permissions returns only what the caller may see.** Learn: "for a non-owner caller, only
+    the sharing permissions that apply to the caller are returned". With an application permission
+    the app is not a user, and Learn doesn't say which rule applies; another reason the counts are
+    a floor.
+25. **`getAllSites` is app-only.** It has no delegated permission, so the scan can't run under the
+    delegated Global Reader sign-in. It reads Not assessed with that reason.
+26. **Everyone and Everyone except external users** (difference 9) are matched on SharePoint's claim
+    login names and the display names Graph returns in `grantedToV2`, as seen in Microsoft Q&A
+    answers. Not documented on Learn, so an inference.
+27. **OneDrive accounts are left out of the scan.** `getAllSites` returns them as personal sites;
+    their addresses carry people's names, and CPR-01 already covers OneDrive's sharing level.
 
 ## What app-only Graph can't read
 
@@ -177,7 +194,7 @@ All names and domains are made up (`.example`).
 3. Purview, Exchange Online and SharePoint PowerShell: CPR-01 (OneDrive part), 02, 03, 09,
    11–15; the `Get-*`-only cmdlet wrapper; roles in the README (done).
 4. Optional oversharing scan (`-ScanSharing`): per-site link counts and Everyone grants, top 20
-   riskiest sites, `-MaxSites`, `-RedactSiteNames`, progress and resume. No file names in output.
+   riskiest sites, `-MaxSites`, `-RedactSiteNames`, progress and resume. No file names in output. (done; CPR-16)
 5. Readiness report: Ready / Ready with conditions / Not ready, with the rule shown; findings in
    Microsoft's order (oversharing, labels, DLP, lifecycle); quick wins; samples in `/samples/`.
 6. README for readers and `docs/run-against-a-test-tenant.md`.

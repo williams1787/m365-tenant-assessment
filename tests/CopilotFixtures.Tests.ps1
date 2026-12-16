@@ -20,7 +20,14 @@ Describe 'Copilot fixture <_>' -ForEach 'LockedDown', 'TypicalSchool', 'WideOpen
     }
 
     It 'has a response for every Graph URL the checks will call' {
-        foreach ($path in $script:CopilotGraphPaths.Values) { $t.Graph.ContainsKey($path) | Should -BeTrue -Because $path }
+        foreach ($path in $script:CopilotGraphPaths.Values) {
+            if ($path -match '\{\d\}') {
+                # A scan template: at least one response must fill it in.
+                $like = [regex]::Escape($path) -replace '\\\{\d\}', '[^/]+'
+                @($t.Graph.Keys | Where-Object { $_ -match "^$like$" }).Count | Should -BeGreaterThan 0 -Because $path
+            }
+            else { $t.Graph.ContainsKey($path) | Should -BeTrue -Because $path }
+        }
     }
 
     It 'has output for every cmdlet the checks will run' {

@@ -53,6 +53,11 @@ $script:CopilotPaths = [ordered]@{
     SiteUsage      = "beta/reports/getSharePointSiteUsageDetail(period='D180')?`$format=application/json"
     ReportSettings = 'v1.0/admin/reportSettings'
     Labels         = 'v1.0/security/dataSecurityAndGovernance/sensitivityLabels'
+    # The optional sharing scan. $select keeps file names out of every response.
+    ScanSites       = 'v1.0/sites/getAllSites?$select=id,webUrl,isPersonalSite'
+    ScanDrives      = 'v1.0/sites/{0}/drives?$select=id'
+    ScanDelta       = 'v1.0/drives/{0}/root/delta?$select=id,root,shared,deleted'
+    ScanPermissions = 'v1.0/drives/{0}/items/{1}/permissions?$select=id,link,grantedToV2,inheritedFrom'
 }
 # Built-in IDs from Microsoft Learn (the same in every tenant).
 $script:CopilotIds = @{
@@ -99,8 +104,8 @@ $script:ServicePlans = $null
 function Invoke-TAGraph {
     # The only function that talks to Graph. Read-only by design: it can only GET.
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Uri)
-    Invoke-MgGraphRequest -Method GET -Uri $Uri -OutputType Hashtable
+    param([Parameter(Mandatory)][string]$Uri, [hashtable]$Headers = @{})
+    Invoke-MgGraphRequest -Method GET -Uri $Uri -Headers $Headers -OutputType Hashtable
 }
 
 function Get-TAData {
@@ -821,6 +826,201 @@ function Get-CopilotReadinessCheck {
     }
 }
 
+#region Copilot readiness: sharing scan (optional, -ScanSharing)
+
+# How a site's score is worked out; shown in the result so the ranking can be checked.
+$script:ScanWeights = [ordered]@{ AnyoneLinks = 5; EveryoneGrants = 4; OrganisationLinks = 2; SpecificPeopleLinks = 0 }
+$script:ScanMaxAttempts = 6
+# "Everyone except external users" and "Everyone". Learn doesn't document how Graph shows them; these
+# are the SharePoint claim login names and display names, so a match is an inference.
+$script:EveryonePattern = 'spo-grid-all-users|^c:0\(\.s\|true$'
+$script:EveryoneNames = @('Everyone except external users', 'Everyone')
+
+function Wait-TAThrottle([int]$Seconds) { Start-Sleep -Seconds $Seconds }
+
+function Get-TARetryAfter($ErrorRecord) {
+    # Seconds from a throttled response's Retry-After header, or $null.
+    $ex = $ErrorRecord.Exception
+    $resp = $ex.PSObject.Properties['Response']
+    if ($resp -and $resp.Value -and $resp.Value.PSObject.Properties['Headers']) {
+        $ra = $resp.Value.Headers.RetryAfter
+        if ($ra -and $ra.Delta) { return [int][math]::Ceiling($ra.Delta.TotalSeconds) }
+    }
+    if ($ex.Message -match 'Retry-After:\s*(\d+)') { return [int]$Matches[1] }
+    $null
+}
+
+function Invoke-TAScanGet {
+    # One GET for the scan, waiting and retrying on 429 and 503 as Learn asks: for Retry-After when
+    # Graph sends it, otherwise 2, 4, 8 ... seconds (at most 60). Gives up after six attempts.
+    param([string]$Uri, [hashtable]$Headers = @{})
+    for ($attempt = 1; ; $attempt++) {
+        try { return Invoke-TAGraph -Uri $Uri -Headers $Headers }
+        catch {
+            if ($_.Exception.Message -notmatch '\b(429|503)\b|TooManyRequests|ServiceUnavailable' -or $attempt -ge $script:ScanMaxAttempts) { throw }
+            $wait = Get-TARetryAfter $_
+            if (-not $wait) { $wait = [int][math]::Min(60, [math]::Pow(2, $attempt)) }
+            $script:ScanThrottled++
+            Write-Verbose "Throttled; waiting $wait seconds (attempt $attempt)."
+            Wait-TAThrottle $wait
+        }
+    }
+}
+
+function Get-TAScanPage {
+    # Every item from a collection or delta query, following @odata.nextLink. Not cached: a scan
+    # can be large, and nothing is read twice.
+    param([string]$Path, [hashtable]$Headers = @{})
+    $next = if ($Path -like 'https://*') { $Path } else { "$script:GraphRoot/$Path" }
+    $items = [System.Collections.Generic.List[object]]::new()
+    while ($next) {
+        $page = Invoke-TAScanGet -Uri $next -Headers $Headers
+        foreach ($i in @(Get-TAValue $page 'value')) { if ($null -ne $i) { $items.Add($i) } }
+        $next = Get-TAValue $page '@odata.nextLink'
+    }
+    $items.ToArray()
+}
+
+function Test-TAEveryone($Permission) {
+    $g = Get-TAValue $Permission 'grantedToV2'
+    if (-not $g) { return $false }
+    foreach ($k in 'siteUser', 'siteGroup', 'group', 'user') {
+        $who = Get-TAValue $g $k
+        if (-not $who) { continue }
+        if ("$(Get-TAValue $who 'loginName')" -match $script:EveryonePattern -or "$(Get-TAValue $who 'displayName')" -in $script:EveryoneNames) { return $true }
+    }
+    $false
+}
+
+function Measure-TASiteSharing([string]$SiteId) {
+    # Counts one site's sharing. Reads ids and sharing facets only: file names are never requested
+    # ($select), and nothing about an item is kept beyond the counts.
+    $p = $script:CopilotPaths
+    $c = [ordered]@{ AnyoneLinks = 0; OrganisationLinks = 0; SpecificPeopleLinks = 0; EveryoneGrants = 0; SharedItems = 0; Error = $null }
+    try {
+        foreach ($drive in (Get-TAScanPage ($p.ScanDrives -f $SiteId))) {
+            $driveId = Get-TAValue $drive 'id'
+            # hierarchicalsharing: sharing is returned only where it starts, not on every child.
+            foreach ($item in (Get-TAScanPage ($p.ScanDelta -f $driveId) -Headers @{ Prefer = 'hierarchicalsharing' })) {
+                $shared = Get-TAValue $item 'shared'
+                if (-not $shared -or -not @($shared.Keys).Count -or (Get-TAValue $item 'deleted')) { continue }
+                $c.SharedItems++
+                foreach ($perm in (Get-TAScanPage ($p.ScanPermissions -f $driveId, (Get-TAValue $item 'id')))) {
+                    if (Get-TAValue $perm 'inheritedFrom') { continue }   # counted where it starts
+                    switch ("$(Get-TAValue (Get-TAValue $perm 'link') 'scope')") {
+                        'anonymous' { $c.AnyoneLinks++ }
+                        'organization' { $c.OrganisationLinks++ }
+                        'users' { $c.SpecificPeopleLinks++ }
+                    }
+                    if (Test-TAEveryone $perm) { $c.EveryoneGrants++ }
+                }
+            }
+        }
+    }
+    catch { $c.Error = Get-TAErrorReason $_.Exception.Message }
+    $c
+}
+
+function Get-TASiteLabel([string]$Url, [string]$Id, [switch]$Redact) {
+    if (-not $Redact) { return $Url }
+    $hash = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($Id))
+    'Site ' + [System.Convert]::ToHexString($hash).Substring(0, 8).ToLower()
+}
+
+function Invoke-CopilotSharingScan {
+    <#
+    .SYNOPSIS
+        Counts sharing links and Everyone grants per SharePoint site, and ranks the riskiest sites.
+    .DESCRIPTION
+        Read-only and off by default (Invoke-CopilotReadiness -ScanSharing runs it). Needs an app-only
+        sign-in with the Graph application permissions Sites.Read.All and Files.Read.All: listing every
+        site (sites/getAllSites) has no delegated permission.
+
+        For each site (OneDrive accounts are left out) it reads each library's delta with
+        "Prefer: hierarchicalsharing", then the permissions of the items where sharing starts. It counts
+        Anyone, organisation and specific-people links, and grants to "Everyone" or "Everyone except
+        external users". It never outputs or keeps file names or content: they are not even requested.
+
+        -MaxSites takes an even sample across the site list. -ResumeFile saves progress after each site
+        (site ids and counts only), so a stopped scan picks up where it left off. -RedactSiteNames
+        shows each site as "Site" and a short hash of its id instead of its address.
+    .EXAMPLE
+        Invoke-CopilotSharingScan -MaxSites 200 -ResumeFile ./scan.resume.json -RedactSiteNames
+    #>
+    [CmdletBinding()]
+    param([ValidateRange(0, [int]::MaxValue)][int]$MaxSites = 0, [switch]$RedactSiteNames, [string]$ResumeFile, [ValidateRange(1, 1000)][int]$Top = 20)
+    $script:ScanThrottled = 0
+    $all = @(@(Get-TAScanPage $script:CopilotPaths.ScanSites) | Where-Object { -not (Get-TAValue $_ 'isPersonalSite') } | Sort-Object { "$(Get-TAValue $_ 'id')" })
+    $sites = if ($MaxSites -gt 0 -and $all.Count -gt $MaxSites) {
+        $step = $all.Count / $MaxSites
+        @(0..($MaxSites - 1) | ForEach-Object { $all[[int][math]::Floor($_ * $step)] })
+    }
+    else { $all }
+
+    $ids = @($sites | ForEach-Object { "$(Get-TAValue $_ 'id')" })
+    $fingerprint = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($ids -join "`n")))
+    $state = $null
+    if ($ResumeFile -and (Test-Path -LiteralPath $ResumeFile)) {
+        $saved = Get-Content -LiteralPath $ResumeFile -Raw | ConvertFrom-Json -AsHashtable
+        if ($saved['fingerprint'] -eq $fingerprint) { $state = $saved; Write-Verbose "Resuming: $(@($state.sites.Keys).Count) of $($ids.Count) sites already scanned." }
+        else { Write-Warning 'The resume file is for a different set of sites; starting again.' }
+    }
+    if (-not $state) { $state = @{ version = 1; fingerprint = $fingerprint; sites = @{} } }
+
+    $rows = [System.Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $sites.Count; $i++) {
+        $id = $ids[$i]; $url = "$(Get-TAValue $sites[$i] 'webUrl')"
+        $label = Get-TASiteLabel -Url $url -Id $id -Redact:$RedactSiteNames
+        Write-Progress -Activity 'Scanning sharing' -Status "Site $($i + 1) of $($sites.Count): $label" -PercentComplete ([int](100 * $i / [math]::Max(1, $sites.Count)))
+        if (-not $state.sites.ContainsKey($id)) {
+            $state.sites[$id] = Measure-TASiteSharing $id
+            if ($ResumeFile) { $state | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ResumeFile -Encoding utf8 }
+        }
+        $c = $state.sites[$id]
+        $score = 0; foreach ($k in $script:ScanWeights.Keys) { $score += $script:ScanWeights[$k] * [int]$c[$k] }
+        $why = @(
+            if ($c['AnyoneLinks']) { "$($c['AnyoneLinks']) Anyone link(s)" }
+            if ($c['EveryoneGrants']) { "$($c['EveryoneGrants']) grant(s) to Everyone or Everyone except external users" }
+            if ($c['OrganisationLinks']) { "$($c['OrganisationLinks']) organisation-wide link(s)" }
+        )
+        $rows.Add([pscustomobject]@{
+                Site = $label; Score = $score; AnyoneLinks = [int]$c['AnyoneLinks']; EveryoneGrants = [int]$c['EveryoneGrants']
+                OrganisationLinks = [int]$c['OrganisationLinks']; SpecificPeopleLinks = [int]$c['SpecificPeopleLinks']
+                Reason = $(if ($c['Error']) { "Not scanned: $($c['Error'])" } else { $why -join '; ' }); Error = $c['Error']
+            })
+    }
+    Write-Progress -Activity 'Scanning sharing' -Completed
+
+    $ok = @($rows | Where-Object { -not $_.Error })
+    $sum = { param($k) [int](($ok | Measure-Object -Property $k -Sum).Sum) }
+    [pscustomobject]@{
+        SitesInTenant  = $all.Count
+        SitesScanned   = $ok.Count
+        SitesFailed    = $rows.Count - $ok.Count
+        Sampled        = $sites.Count -lt $all.Count
+        Totals         = [ordered]@{
+            AnyoneLinks = & $sum 'AnyoneLinks'; EveryoneGrants = & $sum 'EveryoneGrants'
+            OrganisationLinks = & $sum 'OrganisationLinks'; SpecificPeopleLinks = & $sum 'SpecificPeopleLinks'
+            SitesWithAnyoneOrEveryone = @($ok | Where-Object { $_.AnyoneLinks -or $_.EveryoneGrants }).Count
+        }
+        Rule           = 'Score = 5 x Anyone links + 4 x grants to Everyone or Everyone except external users + 2 x organisation-wide links. Specific-people links are counted but not scored.'
+        TopSites       = @($ok | Where-Object Score -gt 0 | Sort-Object @{ Expression = 'Score'; Descending = $true }, Site | Select-Object -First $Top Site, Score, AnyoneLinks, EveryoneGrants, OrganisationLinks, SpecificPeopleLinks, Reason)
+        FailedSites    = @($rows | Where-Object Error | Select-Object Site, Reason)
+        Throttled      = $script:ScanThrottled
+    }
+}
+
+function Get-CPRScanResult($Scan) {
+    $t = $Scan.Totals
+    $scope = if ($Scan.Sampled) { "a sample of $($Scan.SitesScanned + $Scan.SitesFailed) of $($Scan.SitesInTenant) sites" } else { "$($Scan.SitesScanned) of $($Scan.SitesInTenant) sites" }
+    $detail = "Scanned $scope`: $($t.AnyoneLinks) Anyone link(s), $($t.EveryoneGrants) grant(s) to Everyone, $($t.OrganisationLinks) organisation-wide link(s), $($t.SpecificPeopleLinks) specific-people link(s)."
+    if ($Scan.SitesFailed) { $detail += " $($Scan.SitesFailed) site(s) could not be scanned." }
+    $status = if ($t.AnyoneLinks -or $t.EveryoneGrants) { 'Fail' } elseif ($t.OrganisationLinks) { 'Warn' } else { 'Pass' }
+    @{ Status = $status; Detail = $detail; Names = @($Scan.TopSites | ForEach-Object { $_.Site }) }
+}
+
+#endregion
+
 function Connect-CopilotReadiness {
     <#
     .SYNOPSIS
@@ -896,6 +1096,10 @@ function Invoke-CopilotReadiness {
         Status is Pass, Warn, Fail or Info; NotAssessed when the tenant lacks a licence the check
         depends on ("Not assessed - needs ...", with an en dash); Error when it couldn't run, with the reason. One
         check failing to run never stops the rest. Names only with -IncludeNames.
+
+        -ScanSharing adds CPR-16, a scan of sharing links and Everyone grants on every site (or a
+        -MaxSites sample), with the 20 riskiest sites in its Scan property. Off by default; it needs an
+        app-only sign-in. See Invoke-CopilotSharingScan for -RedactSiteNames and -ResumeFile.
     .EXAMPLE
         Connect-CopilotReadiness
         Invoke-CopilotReadiness | Format-Table Id, Status, Title, Detail -Wrap
@@ -904,7 +1108,11 @@ function Invoke-CopilotReadiness {
     param(
         [string[]]$Only,
         [string[]]$Skip,
-        [switch]$IncludeNames
+        [switch]$IncludeNames,
+        [switch]$ScanSharing,
+        [ValidateRange(0, [int]::MaxValue)][int]$MaxSites = 0,
+        [switch]$RedactSiteNames,
+        [string]$ResumeFile
     )
     $script:Cache = @{}
     $script:Now = [datetime]::UtcNow
@@ -926,6 +1134,34 @@ function Invoke-CopilotReadiness {
             Licence        = (@($licences | ForEach-Object { $_.Name }) -join ' and ')
             Recommendation = $c.Recommendation
             Reference      = $c.Reference
+        }
+        if ($IncludeNames) { $result | Add-Member -NotePropertyName Names -NotePropertyValue @(Get-TAValue $r 'Names') }
+        $result
+    }
+
+    if ($ScanSharing -and -not ($Only -and $Only -notcontains 'CPR-16') -and -not ($Skip -contains 'CPR-16')) {
+        $scan = $null
+        try {
+            $scan = Invoke-CopilotSharingScan -MaxSites $MaxSites -RedactSiteNames:$RedactSiteNames -ResumeFile $ResumeFile
+            $r = Get-CPRScanResult $scan
+        }
+        catch {
+            $m = $_.Exception.Message
+            $r = if ($m -match '403|Forbidden|Authorization_RequestDenied|not supported') {
+                @{ Status = 'NotAssessed'; Detail = "Not assessed $([char]0x2013) the scan needs an app-only sign-in with Sites.Read.All and Files.Read.All." }
+            }
+            else { @{ Status = 'Error'; Detail = (Get-TAErrorReason $m) } }
+        }
+        $result = [pscustomobject]@{
+            Id             = 'CPR-16'
+            Area           = 'Oversharing'
+            Title          = 'Sharing links and Everyone grants (scan)'
+            Status         = $r.Status
+            Detail         = $r.Detail
+            Licence        = ''
+            Recommendation = 'Start with the riskiest sites: remove Anyone links and grants to Everyone or Everyone except external users, and narrow organisation-wide links. Turn on Restricted Content Discovery for a site while you work on it.'
+            Reference      = 'https://learn.microsoft.com/copilot/microsoft-365/microsoft-365-copilot-blueprint-oversharing'
+            Scan           = $scan
         }
         if ($IncludeNames) { $result | Add-Member -NotePropertyName Names -NotePropertyValue @(Get-TAValue $r 'Names') }
         $result
@@ -993,4 +1229,4 @@ function ConvertTo-TenantAssessmentReport {
 #endregion
 
 Export-ModuleMember -Function Get-TACheck, Connect-TenantAssessment, Invoke-TenantAssessment, ConvertTo-TenantAssessmentReport,
-    Get-CopilotReadinessCheck, Connect-CopilotReadiness, Invoke-CopilotReadiness
+    Get-CopilotReadinessCheck, Connect-CopilotReadiness, Invoke-CopilotReadiness, Invoke-CopilotSharingScan

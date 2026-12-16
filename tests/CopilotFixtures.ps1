@@ -22,6 +22,11 @@ $script:CopilotGraphPaths = [ordered]@{
     SiteUsage       = "beta/reports/getSharePointSiteUsageDetail(period='D180')?`$format=application/json"
     ReportSettings  = 'v1.0/admin/reportSettings'
     Labels          = 'v1.0/security/dataSecurityAndGovernance/sensitivityLabels'
+    # The optional sharing scan (-ScanSharing). {0} and {1} are filled with ids.
+    ScanSites       = 'v1.0/sites/getAllSites?$select=id,webUrl,isPersonalSite'
+    ScanDrives      = 'v1.0/sites/{0}/drives?$select=id'
+    ScanDelta       = 'v1.0/drives/{0}/root/delta?$select=id,root,shared,deleted'
+    ScanPermissions = 'v1.0/drives/{0}/items/{1}/permissions?$select=id,link,grantedToV2,inheritedFrom'
 }
 
 # Cmdlets the checks will run through the Get-only wrapper.
@@ -103,6 +108,67 @@ function New-CopilotFakeLabel {
         isEnabled = $Enabled; isDefault = $false; isAppliable = $true; hasProtection = ($Priority -ge 3)
         applicableTo = $AppliesTo; priority = $Priority; sensitivity = $Priority; isScopedToUser = $false
     }
+}
+
+function Add-CopilotFakeScan {
+    # Adds the Graph responses the sharing scan reads: getAllSites, each site's drive, its delta
+    # (two pages when there are more than four items) and each shared item's permissions. Every
+    # item carries a made-up file name the scan must never output. A personal (OneDrive) site is
+    # included, to prove the scan leaves it out.
+    param([hashtable]$Graph, [string]$Domain, [hashtable[]]$Sites)
+    $p = $script:CopilotGraphPaths
+    $root = 'https://graph.microsoft.com/'
+    $list = [System.Collections.Generic.List[object]]::new()
+    $list.Add(@{ id = "$Domain,personal"; webUrl = "https://$($Domain -replace '\..*$')-my.sharepoint.example/personal/someone"; isPersonalSite = $true })
+    $n = 0
+    foreach ($site in $Sites) {
+        $n++
+        $siteId = "$Domain,site-$n"; $driveId = "b!$($Domain -replace '\W')-$n"
+        $list.Add(@{ id = $siteId; webUrl = "https://$($Domain -replace '\..*$').sharepoint.example/sites/$($site.Name)"; isPersonalSite = $false })
+        $Graph[($p.ScanDrives -f $siteId)] = @{ value = @(@{ id = $driveId }) }
+        $items = [System.Collections.Generic.List[object]]::new()
+        $items.Add(@{ id = 'root'; name = 'root'; root = @{}; shared = @{} })      # empty facet: not shared
+        $items.Add(@{ id = 'folder-plain'; name = "Secret-$($site.Name)-plain-folder" })  # inherits: no shared facet
+        $i = 0
+        foreach ($kind in 'Anyone', 'Org', 'Users', 'Eeeu', 'Everyone') {
+            for ($k = 0; $k -lt [int]$site[$kind]; $k++) {
+                $i++
+                $itemId = "item-$i"
+                $items.Add(@{ id = $itemId; name = "Secret-$($site.Name)-$i.docx"; shared = @{ scope = 'users' } })
+                $perm = switch ($kind) {
+                    'Anyone' { @{ id = 'p1'; link = @{ scope = 'anonymous'; type = 'view'; webUrl = "https://files.example/Secret-$($site.Name)-$i.docx" } } }
+                    'Org' { @{ id = 'p1'; link = @{ scope = 'organization'; type = 'edit' } } }
+                    'Users' { @{ id = 'p1'; link = @{ scope = 'users'; type = 'view' } } }
+                    'Eeeu' { @{ id = 'p1'; grantedToV2 = @{ siteUser = @{ id = '9'; displayName = 'Everyone except external users'; loginName = 'c:0-.f|rolemanager|spo-grid-all-users/00000000-0000-4000-8000-0000000000aa' } } } }
+                    'Everyone' { @{ id = 'p1'; grantedToV2 = @{ siteUser = @{ id = '10'; displayName = 'Everyone'; loginName = 'c:0(.s|true' } } } }
+                }
+                $owners = @{ id = 'p0'; grantedToV2 = @{ siteGroup = @{ id = '3'; displayName = "$($site.Name) Owners" } } }
+                $inherited = @{ id = 'p9'; link = @{ scope = 'anonymous' }; inheritedFrom = @{ id = 'root' } }   # counted on its own item, not again here
+                $Graph[($p.ScanPermissions -f $driveId, $itemId)] = @{ value = @($owners, $perm, $inherited) }
+            }
+        }
+        $delta = $p.ScanDelta -f $driveId
+        if ($items.Count -gt 4) {
+            $next = "$root$delta&token=page2"
+            $Graph[$delta] = @{ value = @($items[0..3]); '@odata.nextLink' = $next }
+            $Graph["$delta&token=page2"] = @{ value = @($items[4..($items.Count - 1)]); '@odata.deltaLink' = "$root$delta&token=done" }
+        }
+        else { $Graph[$delta] = @{ value = @($items); '@odata.deltaLink' = "$root$delta&token=done" } }
+    }
+    $Graph[$p.ScanSites] = @{ value = $list.ToArray() }
+}
+
+$script:CopilotScanSites = @{
+    # Per site: how many items have each kind of sharing. Counts are made up.
+    LockedDown    = @(
+        @{ Name = 'Finance'; Users = 2 }, @{ Name = 'HR'; Users = 1 }, @{ Name = 'Board' }, @{ Name = 'Projects'; Users = 3; Org = 1 }
+    )
+    TypicalSchool = @(
+        @{ Name = 'Staffroom'; Org = 6; Eeeu = 1 }, @{ Name = 'Exams'; Anyone = 2; Org = 3 }, @{ Name = 'Pupils'; Users = 4 }
+        @{ Name = 'SEN'; Users = 2; Org = 1 }, @{ Name = 'Sport'; Anyone = 5 }, @{ Name = 'Governors'; Everyone = 1; Org = 1 }
+        @{ Name = 'Trips'; Org = 2 }, @{ Name = 'Archive' }
+    )
+    WideOpen      = @(1..25 | ForEach-Object { @{ Name = 'Team{0:d2}' -f $_; Anyone = $_ % 4; Org = $_ % 3; Users = 1; Eeeu = [int]($_ % 5 -eq 0); Everyone = [int]($_ -eq 7) } })
 }
 
 function New-CopilotFakeTenant {
@@ -229,6 +295,7 @@ function New-CopilotFakeTenant {
         }
     }
 
+    Add-CopilotFakeScan -Graph $graph -Domain $domain -Sites $script:CopilotScanSites[$Tenant]
     @{ Name = $Tenant; Domain = $domain; Description = $description; Graph = $graph; Cmdlets = $cmdlets }
 }
 
