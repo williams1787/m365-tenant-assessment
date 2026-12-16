@@ -30,7 +30,7 @@ Describe 'The sharing scan is off by default' {
 }
 
 Describe 'Scan results for <Tenant>' -ForEach @(
-    @{ Tenant = 'LockedDown'; Status = 'Warn'; Detail = 'Scanned 4 of 4 sites: 0 Anyone link(s), 0 grant(s) to Everyone, 1 organisation-wide link(s), 6 specific-people link(s).'; Top = 1; First = '*/sites/Projects' }
+    @{ Tenant = 'LockedDown'; Status = 'Pass'; Detail = 'Scanned 4 of 4 sites: 0 Anyone link(s), 0 grant(s) to Everyone, 0 organisation-wide link(s), 6 specific-people link(s).'; Top = 0; First = $null }
     @{ Tenant = 'TypicalSchool'; Status = 'Fail'; Detail = 'Scanned 8 of 8 sites: 7 Anyone link(s), 2 grant(s) to Everyone, 13 organisation-wide link(s), 6 specific-people link(s).'; Top = 6; First = '*/sites/Sport' }
     @{ Tenant = 'WideOpen'; Status = 'Fail'; Detail = 'Scanned 25 of 25 sites: 37 Anyone link(s), 6 grant(s) to Everyone, 25 organisation-wide link(s), 25 specific-people link(s).'; Top = 20; First = '*/sites/Team07' }
 ) {
@@ -44,7 +44,7 @@ Describe 'Scan results for <Tenant>' -ForEach @(
     It 'lists at most 20 sites, riskiest first, each with its reasons' {
         $list = @($r.Scan.TopSites)
         $list.Count | Should -Be $Top
-        $list[0].Site | Should -BeLike $First
+        if ($Top) { $list[0].Site | Should -BeLike $First }
         for ($i = 1; $i -lt $list.Count; $i++) { $list[$i].Score | Should -BeLessOrEqual $list[$i - 1].Score }
         foreach ($s in $list) { $s.Reason | Should -Not -BeNullOrEmpty }
     }

@@ -161,7 +161,7 @@ function Add-CopilotFakeScan {
 $script:CopilotScanSites = @{
     # Per site: how many items have each kind of sharing. Counts are made up.
     LockedDown    = @(
-        @{ Name = 'Finance'; Users = 2 }, @{ Name = 'HR'; Users = 1 }, @{ Name = 'Board' }, @{ Name = 'Projects'; Users = 3; Org = 1 }
+        @{ Name = 'Finance'; Users = 2 }, @{ Name = 'HR'; Users = 1 }, @{ Name = 'Board' }, @{ Name = 'Projects'; Users = 3 }
     )
     TypicalSchool = @(
         @{ Name = 'Staffroom'; Org = 6; Eeeu = 1 }, @{ Name = 'Exams'; Anyone = 2; Org = 3 }, @{ Name = 'Pupils'; Users = 4 }

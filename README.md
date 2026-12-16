@@ -88,15 +88,41 @@ the rest still run.
 A second set of read-only checks asks whether the tenant is safe to switch on Microsoft 365
 Copilot and agents. Copilot answers from whatever a user can already open, so these look for
 oversharing, missing sensitivity labels and stale content. The plan, with every check, is in
-[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). All 15 checks and the optional
-sharing scan are built; the readiness report comes next. Tested against made-up fixture data only.
+[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). All 15 checks, the optional
+sharing scan and the readiness report are built. Tested against made-up fixture data only.
 
 ```powershell
 Import-Module ./TenantAssessment
 # Graph, plus Security & Compliance and Exchange Online (Global Reader is enough for all three)
 Connect-CopilotReadiness -Organization contoso.onmicrosoft.com
 Invoke-CopilotReadiness | Format-Table Id, Status, Title, Detail -Wrap
+Invoke-CopilotReadiness | ConvertTo-CopilotReadinessReport -TenantName Contoso | Set-Content copilot.md
 ```
+
+### The readiness report
+
+`ConvertTo-CopilotReadinessReport` writes Markdown in this order:
+
+1. **A verdict**, Ready, Ready with conditions or Not ready, with its reasons and the rule used:
+   - **Not ready:** any oversharing check fails, or the unified audit log is off.
+   - **Ready with conditions:** anything else warns or fails, or a check couldn't be assessed for a
+     reason other than a missing licence.
+   - **Ready:** everything else.
+2. **Quick wins before a Copilot pilot:** the failing or warning settings that take one change in an
+   admin centre, oversharing first.
+3. **Findings** in Microsoft's order (oversharing, sensitivity labels, data loss prevention,
+   lifecycle and audit). Each problem has a one-line fix and a Microsoft Learn link. With
+   `-ScanSharing`, the riskiest sites are listed under oversharing.
+
+Sample reports from the three made-up tenants the tests use:
+
+| Sample | Made-up tenant | Verdict |
+| --- | --- | --- |
+| [samples/copilot-readiness-locked-down.md](samples/copilot-readiness-locked-down.md) | Copilot licensed, E5, sharing tight, labels and Copilot DLP enforced | Ready |
+| [samples/copilot-readiness-typical-school.md](samples/copilot-readiness-typical-school.md) | A3, no Copilot, Anyone links with a 30-day expiry, DLP in test mode | Not ready |
+| [samples/copilot-readiness-wide-open.md](samples/copilot-readiness-wide-open.md) | Copilot licensed, Anyone links with no expiry, no labels, no DLP, audit off | Not ready |
+
+A test rebuilds each sample from the fixtures and fails if the file in `samples/` is out of date.
 
 Add `-SharePointAdminUrl https://contoso-admin.sharepoint.com` for the four checks that need
 SharePoint Online PowerShell (see the warning below). Unattended, with a certificate:

@@ -511,6 +511,7 @@ $script:Checks = @(
 $script:CopilotChecks = @(
     @{
         Id = 'CPR-01'; Area = 'Oversharing'; Title = 'External sharing level'
+        Fix = 'Turn Anyone links off for SharePoint and OneDrive, or allow them only on the sites that need them.'; QuickWin = $true
         Recommendation = 'Set SharePoint to "New and existing guests" or tighter, so everyone outside the organisation signs in. Anyone links open files to whoever holds the link.'
         Reference = 'https://learn.microsoft.com/sharepoint/turn-external-sharing-on-or-off'
         Run = {
@@ -534,6 +535,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-02'; Area = 'Oversharing'; Title = 'Default sharing link'
+        Fix = 'Set the default sharing link to Specific people, with view access.'; QuickWin = $true
         Recommendation = 'Make "Specific people" with view access the default link. With "People in your organization" as the default, every quick share opens a file to everyone, and Copilot to them.'
         Reference = 'https://learn.microsoft.com/sharepoint/change-default-sharing-link'
         Run = {
@@ -549,6 +551,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-03'; Area = 'Oversharing'; Title = 'Anyone links expire'
+        Fix = 'Make Anyone links expire within 30 days.'; QuickWin = $true
         Recommendation = 'If Anyone links stay on, make them expire (30 days or less) and view-only. Without an expiry, every Anyone link ever made still works.'
         Reference = 'https://learn.microsoft.com/sharepoint/collaboration-options'
         Run = {
@@ -562,6 +565,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-04'; Area = 'Oversharing'; Title = 'Public Microsoft 365 groups and Teams'
+        Fix = 'Make Microsoft 365 groups and Teams private unless they are meant for everyone.'
         Recommendation = 'Make groups and teams private unless everyone in the organisation should read all their files. A public group''s site is open to every member, so Copilot can use it in anyone''s answers.'
         Reference = 'https://learn.microsoft.com/copilot/microsoft-365/microsoft-365-copilot-blueprint-oversharing'
         Run = {
@@ -576,6 +580,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-05'; Area = 'Oversharing'; Title = 'Guest access'
+        Fix = 'Restrict guest access to the directory, and let only admins add guests to groups.'; QuickWin = $true
         Recommendation = 'Keep guests on limited or restricted directory access, and let only admins add guests to groups (AllowToAddGuests off, or guest rules in sensitivity labels). Guests in a group read everything its members can.'
         Reference = 'https://learn.microsoft.com/entra/identity/users/groups-settings-cmdlets'
         Run = {
@@ -595,6 +600,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-06'; Area = 'Lifecycle and audit'; Title = 'Ownerless groups and Teams'
+        Fix = 'Give every group and team at least one owner, ideally two.'
         Recommendation = 'Give every group at least two owners, and turn on the ownerless group policy so members are asked to take over. Nobody reviews access to a group without an owner.'
         Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
         Run = {
@@ -608,6 +614,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-07'; Area = 'Lifecycle and audit'; Title = 'Inactive sites'
+        Fix = 'Archive or delete sites nobody has used for 180 days.'
         Recommendation = 'Archive or delete sites nobody has used for six months, after checking with their owners. Old content gives Copilot out-of-date answers and keeps old permissions alive.'
         Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
         Run = {
@@ -626,6 +633,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-08'; Area = 'Sensitivity labels'; Title = 'Sensitivity labels exist'; Licence = @('Labels')
+        Fix = 'Create a small set of sensitivity labels, such as Public, General, Confidential and Highly Confidential.'
         Recommendation = 'Create a small set of labels (for example Public, General, Confidential, Highly Confidential). Copilot shows the label of the files it used and gives its answer the highest one.'
         Reference = 'https://learn.microsoft.com/purview/get-started-with-sensitivity-labels'
         Run = {
@@ -637,6 +645,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-09'; Area = 'Sensitivity labels'; Title = 'Labels are published'; Licence = @('Labels')
+        Fix = 'Publish the labels to all users with a label policy.'; QuickWin = $true
         Recommendation = 'Publish the labels to everyone with a label policy, and check it has finished distributing. A label nobody can see is never applied.'
         Reference = 'https://learn.microsoft.com/purview/create-sensitivity-labels'
         Run = {
@@ -650,6 +659,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-10'; Area = 'Sensitivity labels'; Title = 'Labels for groups and sites'; Licence = @('Labels', 'EntraP1')
+        Fix = 'Turn on labels for groups and sites (EnableMIPLabels) and scope at least one label to them.'; QuickWin = $true
         Recommendation = 'Turn on labels for groups and sites (EnableMIPLabels), then publish a label scoped to groups and sites, so a team''s privacy and guest access follow its label.'
         Reference = 'https://learn.microsoft.com/purview/sensitivity-labels-teams-groups-sites'
         Run = {
@@ -663,6 +673,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-11'; Area = 'Data loss prevention'; Title = 'DLP policies are enforced'
+        Fix = 'Turn on the DLP policies whose test results look right.'
         Recommendation = 'Turn on at least one DLP policy for SharePoint, OneDrive, Exchange and Teams once its test results look right. A policy in test mode stops nothing.'
         Reference = 'https://learn.microsoft.com/purview/dlp-learn-about-dlp'
         Run = {
@@ -677,6 +688,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-12'; Area = 'Data loss prevention'; Title = 'DLP covers Microsoft 365 Copilot'; Licence = @('Copilot')
+        Fix = 'Add a DLP policy for the Microsoft 365 Copilot location.'
         Recommendation = 'Add a DLP policy for the Microsoft 365 Copilot location: block sensitive information in prompts and, with E5/A5, stop Copilot using files and emails with your most sensitive labels.'
         Reference = 'https://learn.microsoft.com/purview/dlp-microsoft365-copilot-location-learn-about'
         Run = {
@@ -695,6 +707,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-13'; Area = 'Lifecycle and audit'; Title = 'Retention, including Copilot interactions'
+        Fix = 'Add retention for the Microsoft Copilot experiences location, and for Exchange, SharePoint and OneDrive.'
         Recommendation = 'Retain (or delete) content in SharePoint, OneDrive and Exchange on purpose, and add a policy for the "Microsoft Copilot experiences" location. "Teams chats and Copilot interactions" policies stop covering Copilot on 15 January 2027.'
         Reference = 'https://learn.microsoft.com/purview/retention-policies-copilot'
         Run = {
@@ -720,6 +733,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-14'; Area = 'Lifecycle and audit'; Title = 'Unified audit log is on'
+        Fix = 'Turn on auditing in the Microsoft Purview portal.'; QuickWin = $true
         Recommendation = 'Turn on auditing. Without it there is no record of who asked Copilot what, or which files it used to answer.'
         Reference = 'https://learn.microsoft.com/purview/audit-log-enable-disable'
         Run = {
@@ -729,6 +743,7 @@ $script:CopilotChecks = @(
     }
     @{
         Id = 'CPR-15'; Area = 'Oversharing'; Title = 'Restricted Content Discovery'; Licence = @('Copilot')
+        Fix = 'Turn on Restricted Content Discovery for the riskiest sites while their permissions are fixed.'; QuickWin = $true
         Recommendation = 'While site permissions are being fixed, turn on Restricted Content Discovery for overshared sites so Copilot and org-wide search leave them out. Restricted SharePoint Search is retiring: move to RCD.'
         Reference = 'https://learn.microsoft.com/sharepoint/restricted-content-discovery'
         Run = {
@@ -1132,7 +1147,10 @@ function Invoke-CopilotReadiness {
             Status         = $r.Status
             Detail         = $r.Detail
             Licence        = (@($licences | ForEach-Object { $_.Name }) -join ' and ')
+            LicenceMissing = [bool]$missing
             Recommendation = $c.Recommendation
+            Fix            = $c.Fix
+            QuickWin       = [bool]$c['QuickWin']
             Reference      = $c.Reference
         }
         if ($IncludeNames) { $result | Add-Member -NotePropertyName Names -NotePropertyValue @(Get-TAValue $r 'Names') }
@@ -1159,6 +1177,9 @@ function Invoke-CopilotReadiness {
             Status         = $r.Status
             Detail         = $r.Detail
             Licence        = ''
+            LicenceMissing = $false
+            Fix            = 'Remove Anyone links and grants to Everyone on the riskiest sites first.'
+            QuickWin       = $false
             Recommendation = 'Start with the riskiest sites: remove Anyone links and grants to Everyone or Everyone except external users, and narrow organisation-wide links. Turn on Restricted Content Discovery for a site while you work on it.'
             Reference      = 'https://learn.microsoft.com/copilot/microsoft-365/microsoft-365-copilot-blueprint-oversharing'
             Scan           = $scan
@@ -1228,5 +1249,160 @@ function ConvertTo-TenantAssessmentReport {
 
 #endregion
 
+#region Copilot readiness: report
+
+# Microsoft's order: remediate oversharing, then set up guardrails (labels, DLP), then meet
+# regulations (lifecycle and audit). Learn: "Secure and govern Microsoft Copilot" blueprint.
+$script:CopilotAreaOrder = @('Oversharing', 'Sensitivity labels', 'Data loss prevention', 'Lifecycle and audit')
+$script:CopilotVerdictRule = @(
+    '**Not ready** if any oversharing check fails, or the unified audit log is off. Microsoft puts fixing oversharing and turning on auditing first.'
+    '**Ready with conditions** if neither is true, but a check warns or fails, or a check could not be assessed for a reason other than a licence the tenant does not have (a missing connection, role or permission).'
+    '**Ready** if every check passes or is for information, apart from checks that need a licence the tenant does not have.'
+)
+
+function Get-CopilotReadinessVerdict {
+    <#
+    .SYNOPSIS
+        Works out Ready, Ready with conditions or Not ready from Invoke-CopilotReadiness results.
+    .DESCRIPTION
+        Returns the verdict, the reasons for it and the rule it applied ($script:CopilotVerdictRule).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory, ValueFromPipeline)][object[]]$Result)
+    begin { $all = [System.Collections.Generic.List[object]]::new() }
+    process { $all.AddRange([object[]]$Result) }
+    end {
+        $name = { param($r) "$($r.Id) $($r.Title)" }
+        $overshare = @($all | Where-Object { $_.Area -eq 'Oversharing' -and $_.Status -eq 'Fail' })
+        $audit = @($all | Where-Object { $_.Id -eq 'CPR-14' -and $_.Status -eq 'Fail' })
+        $flagged = @($all | Where-Object Status -in 'Fail', 'Warn')
+        $unchecked = @($all | Where-Object { $_.Status -eq 'Error' -or ($_.Status -eq 'NotAssessed' -and -not $_.LicenceMissing) })
+        $reasons = [System.Collections.Generic.List[string]]::new()
+        if ($overshare -or $audit) {
+            $verdict = 'Not ready'
+            if ($overshare) { $reasons.Add("$($overshare.Count) oversharing check(s) fail: $(@($overshare | ForEach-Object { & $name $_ }) -join ', ').") }
+            if ($audit) { $reasons.Add('The unified audit log is off (CPR-14), so there would be no record of what Copilot was asked or which files it used.') }
+        }
+        elseif ($flagged -or $unchecked) {
+            $verdict = 'Ready with conditions'
+            if ($flagged) { $reasons.Add("$($flagged.Count) check(s) to fix or accept before a wide roll-out: $(@($flagged | ForEach-Object { & $name $_ }) -join ', ').") }
+            if ($unchecked) { $reasons.Add("$($unchecked.Count) check(s) could not be assessed: $(@($unchecked | ForEach-Object { & $name $_ }) -join ', ').") }
+        }
+        else {
+            $verdict = 'Ready'
+            $reasons.Add('Every check passes or is for information.')
+        }
+        [pscustomobject]@{ Verdict = $verdict; Reasons = $reasons.ToArray(); Rule = $script:CopilotVerdictRule }
+    }
+}
+
+function ConvertTo-CopilotReadinessReport {
+    <#
+    .SYNOPSIS
+        Turns Invoke-CopilotReadiness results into a Markdown readiness report.
+    .DESCRIPTION
+        The verdict and the rule behind it, quick wins before a pilot, then the findings in Microsoft's
+        order (oversharing, labels, DLP, lifecycle and audit), each with a one-line fix and a Microsoft
+        Learn link. With -ScanSharing results, the riskiest sites are listed under oversharing.
+    .EXAMPLE
+        Invoke-CopilotReadiness -ScanSharing | ConvertTo-CopilotReadinessReport -TenantName Contoso | Set-Content report.md
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline)][object[]]$Result,
+        [string]$TenantName = 'the tenant',
+        [datetime]$Date = (Get-Date)
+    )
+    begin { $all = [System.Collections.Generic.List[object]]::new() }
+    process { $all.AddRange([object[]]$Result) }
+    end {
+        $statusText = @{ Pass = 'PASS'; Warn = 'WARN'; Fail = 'FAIL'; Info = 'INFO'; NotAssessed = 'NOT ASSESSED'; Error = 'ERROR' }
+        $order = @{ Fail = 0; Warn = 1 }
+        $count = { param($st) @($all | Where-Object Status -eq $st).Count }
+        $v = $all | Get-CopilotReadinessVerdict
+        $L = [System.Collections.Generic.List[string]]::new()
+        $L.Add("# Copilot readiness: $TenantName")
+        $L.Add('')
+        $L.Add("Run $($Date.ToString('d MMMM yyyy')). Read-only: nothing in the tenant was changed.")
+        $L.Add('')
+        $L.Add("## Verdict: $($v.Verdict)")
+        $L.Add('')
+        foreach ($r in $v.Reasons) { $L.Add("- $r") }
+        $L.Add('')
+        $L.Add("**$(& $count 'Fail') fail, $(& $count 'Warn') warn, $(& $count 'Pass') pass, $(& $count 'Info') for information, $(& $count 'NotAssessed') not assessed, $(& $count 'Error') could not run.**")
+        $L.Add('')
+        $L.Add('How the verdict is worked out:')
+        $L.Add('')
+        foreach ($r in $v.Rule) { $L.Add("- $r") }
+
+        $wins = @($all | Where-Object { $_.QuickWin -and $_.Status -in 'Fail', 'Warn' } |
+                Sort-Object { $script:CopilotAreaOrder.IndexOf($_.Area) }, { $order[$_.Status] }, Id)
+        $L.Add('')
+        $L.Add('## Quick wins before a Copilot pilot')
+        $L.Add('')
+        if ($wins) {
+            $L.Add('Settings changes that cut the most risk for the least work, in the order to make them:')
+            $L.Add('')
+            $n = 0
+            foreach ($r in $wins) { $n++; $L.Add("$n. **$($r.Id) $($r.Title)**: $($r.Fix) [Microsoft Learn]($($r.Reference))") }
+        }
+        else { $L.Add('None: no quick-win setting needs changing.') }
+
+        $L.Add('')
+        $L.Add('## Findings')
+        $L.Add('')
+        $L.Add("In Microsoft's order: fix oversharing first, then set up guardrails (sensitivity labels and data loss prevention), then lifecycle and audit.")
+        $areas = @($script:CopilotAreaOrder | Where-Object { $_ -in $all.Area }) + @($all.Area | Select-Object -Unique | Where-Object { $_ -notin $script:CopilotAreaOrder })
+        $i = 0
+        foreach ($area in $areas) {
+            $i++
+            $rows = @($all | Where-Object Area -eq $area)
+            $L.Add('')
+            $L.Add("### $i. $area")
+            $L.Add('')
+            $L.Add('| Check | Result | Finding |')
+            $L.Add('| --- | --- | --- |')
+            foreach ($r in $rows) { $L.Add("| $($r.Id) $($r.Title) | **$($statusText[$r.Status] ?? $r.Status)** | $($r.Detail) |") }
+            $todo = @($rows | Where-Object Status -in 'Fail', 'Warn' | Sort-Object { $order[$_.Status] }, Id)
+            if ($todo) {
+                $L.Add('')
+                $L.Add('What to do:')
+                $L.Add('')
+                foreach ($r in $todo) {
+                    $L.Add("- **$($r.Id) $($r.Title)** ($($r.Status.ToLower())): $($r.Fix) [Microsoft Learn]($($r.Reference))")
+                    if (($r.PSObject.Properties.Name -contains 'Names') -and @($r.Names).Count) {
+                        $L.Add("  <details><summary>$(@($r.Names).Count) named</summary>$((@($r.Names) | ForEach-Object { "<br>$_" }) -join '')</details>")
+                    }
+                }
+            }
+            $scan = @($rows | Where-Object { $_.PSObject.Properties.Name -contains 'Scan' -and $_.Scan } | Select-Object -First 1)
+            if ($scan -and @($scan[0].Scan.TopSites).Count) {
+                $L.Add('')
+                $L.Add("Riskiest sites from the sharing scan (top $(@($scan[0].Scan.TopSites).Count)). $($scan[0].Scan.Rule)")
+                $L.Add('')
+                $L.Add('| Site | Score | Anyone links | Everyone grants | Organisation-wide links | Why |')
+                $L.Add('| --- | ---: | ---: | ---: | ---: | --- |')
+                foreach ($t in $scan[0].Scan.TopSites) { $L.Add("| $($t.Site) | $($t.Score) | $($t.AnyoneLinks) | $($t.EveryoneGrants) | $($t.OrganisationLinks) | $($t.Reason) |") }
+            }
+        }
+
+        $na = @($all | Where-Object Status -in 'NotAssessed', 'Error')
+        if ($na) {
+            $L.Add('')
+            $L.Add('## Not assessed')
+            $L.Add('')
+            foreach ($r in $na) { $L.Add("- **$($r.Id) $($r.Title)**: $($r.Detail)") }
+        }
+        if (-not @($all | Where-Object Id -eq 'CPR-16').Count) {
+            $L.Add('')
+            $L.Add('The sharing scan (`-ScanSharing`) was not run, so this report shows sharing settings, not the links people have made.')
+        }
+        $L -join "`n"
+    }
+}
+
+#endregion
+
 Export-ModuleMember -Function Get-TACheck, Connect-TenantAssessment, Invoke-TenantAssessment, ConvertTo-TenantAssessmentReport,
-    Get-CopilotReadinessCheck, Connect-CopilotReadiness, Invoke-CopilotReadiness, Invoke-CopilotSharingScan
+    Get-CopilotReadinessCheck, Connect-CopilotReadiness, Invoke-CopilotReadiness, Invoke-CopilotSharingScan,
+    Get-CopilotReadinessVerdict, ConvertTo-CopilotReadinessReport
