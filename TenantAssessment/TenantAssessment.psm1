@@ -38,6 +38,39 @@ $script:Scopes = @(
     'SharePointTenantSettings.Read.All', 'DeviceManagementManagedDevices.Read.All'
 )
 
+# --- Copilot readiness (Invoke-CopilotReadiness). Its URLs carry their Graph version, because one needs beta.
+$script:GraphRoot = 'https://graph.microsoft.com'
+$script:CopilotScopes = @(
+    'LicenseAssignment.Read.All', 'SharePointTenantSettings.Read.All', 'GroupMember.Read.All', 'GroupSettings.Read.All',
+    'Policy.Read.All', 'Reports.Read.All', 'ReportSettings.Read.All', 'SensitivityLabel.Read'
+)
+$script:CopilotPaths = [ordered]@{
+    Skus           = 'v1.0/subscribedSkus'
+    SharePoint     = 'v1.0/admin/sharepoint/settings'
+    Groups         = "v1.0/groups?`$filter=groupTypes/any(c:c eq 'Unified')&`$select=id,displayName,visibility,resourceProvisioningOptions&`$expand=owners(`$select=id)"
+    GroupSettings  = 'v1.0/groupSettings'
+    Authorization  = 'v1.0/policies/authorizationPolicy'
+    SiteUsage      = "beta/reports/getSharePointSiteUsageDetail(period='D180')?`$format=application/json"
+    ReportSettings = 'v1.0/admin/reportSettings'
+    Labels         = 'v1.0/security/dataSecurityAndGovernance/sensitivityLabels'
+}
+# Built-in IDs from Microsoft Learn (the same in every tenant).
+$script:CopilotIds = @{
+    CopilotServicePlan   = 'M365_COPILOT_BUSINESS_CHAT'
+    GroupUnifiedTemplate = '62375ab9-6b52-47ed-826b-58e47e0e304b'
+    GuestSameAsMember    = 'a0b1b346-4d3e-4e8b-98f8-753987be4970'
+    GuestLimited         = '10dae51f-b6af-4016-8d66-8c2a99b929b3'
+    GuestRestricted      = '2af84b1e-32c8-42b7-82bc-daa82404023b'
+    CopilotDlpLocation   = '470f2276-e011-4e9d-a6ec-20768be3a4b0'
+}
+# Licences a check can depend on, as the service plans in GET /subscribedSkus that bring them
+# (Microsoft Learn: "Product names and service plan identifiers for licensing").
+$script:Licences = @{
+    Labels  = @{ Name = 'sensitivity labels (Microsoft 365 E3/E5, A3/A5 or Business Premium)'; Plans = @('MIP_S_CLP1', 'MIP_S_CLP2', 'RMS_S_PREMIUM', 'RMS_S_PREMIUM2') }
+    EntraP1 = @{ Name = 'Entra ID P1'; Plans = @('AAD_PREMIUM', 'AAD_PREMIUM_P2') }
+    Copilot = @{ Name = 'Microsoft 365 Copilot'; Plans = @('M365_COPILOT_BUSINESS_CHAT') }
+}
+
 #region Graph plumbing
 
 function Invoke-TAGraph {
@@ -114,6 +147,47 @@ function Get-TAMember {
     # Member (not guest) accounts from the MFA registration report.
     @(Get-TAData 'reports/authenticationMethods/userRegistrationDetails' | Where-Object { (Get-TAValue $_ 'userType') -ne 'guest' })
 }
+
+function Get-TAErrorReason([string]$Message) {
+    if ($Message -match '403|Forbidden|Authorization_RequestDenied') { 'Not readable: a Graph permission is missing, or the tenant lacks the licence this needs.' }
+    elseif ($Message -match '404|NotFound|Resource not found') { 'Not available in this tenant.' }
+    else { $Message }
+}
+
+function Invoke-TACheckRun($Check) {
+    # Runs one check. A check that throws becomes an Error result with the likely reason.
+    try { $r = & $Check.Run }
+    catch { $r = @{ Status = 'Error'; Detail = (Get-TAErrorReason $_.Exception.Message) } }
+    $r
+}
+
+function Get-CPRData([string]$Path, [switch]$Single) { Get-TAData "$script:GraphRoot/$Path" -Single:$Single }
+
+function Get-CPRServicePlan {
+    # The service plans the tenant's active subscriptions bring, or $null if they can't be read.
+    try { $skus = @(Get-CPRData $script:CopilotPaths.Skus) } catch { return $null }
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($s in $skus) {
+        if ((Get-TAValue $s 'capabilityStatus') -notin 'Enabled', 'Warning') { continue }
+        foreach ($p in @(Get-TAValue $s 'servicePlans')) {
+            if ($p -and (Get-TAValue $p 'provisioningStatus') -ne 'Disabled') { [void]$set.Add($p['servicePlanName']) }
+        }
+    }
+    , $set
+}
+
+function Get-CPRGroup { @(Get-CPRData $script:CopilotPaths.Groups) }
+
+function Get-CPRGroupSetting([string]$Name, [string]$Default) {
+    # A tenant-wide Group.Unified setting. With no settings object, Microsoft's default applies.
+    $s = @(Get-CPRData $script:CopilotPaths.GroupSettings) | Where-Object { (Get-TAValue $_ 'templateId') -eq $script:CopilotIds.GroupUnifiedTemplate } | Select-Object -First 1
+    $v = if ($s) { @(Get-TAValue $s 'values') | Where-Object { $_ -and $_['name'] -eq $Name } | Select-Object -First 1 }
+    if ($v) { "$($v['value'])" } else { $Default }
+}
+
+function Test-CPRNoOwner($Group) { -not @(Get-TAValue $Group 'owners' | Where-Object { $null -ne $_ }).Count }
+
+function Get-CPRLabel { @(Get-CPRData $script:CopilotPaths.Labels | Where-Object { Get-TAValue $_ 'isEnabled' }) }
 
 #endregion
 
@@ -347,6 +421,117 @@ $script:Checks = @(
     }
 )
 
+# Copilot readiness checks (Invoke-CopilotReadiness). Same shape as above, plus Licence: the keys of
+# $script:Licences a check needs. Without one, the check is NotAssessed rather than failed.
+# Ids follow docs/copilot-readiness/plan.md; the rest arrive with SharePoint and Purview PowerShell.
+$script:CopilotChecks = @(
+    @{
+        Id = 'CPR-01'; Area = 'Oversharing'; Title = 'External sharing level'
+        Recommendation = 'Set SharePoint to "New and existing guests" or tighter, so everyone outside the organisation signs in. Anyone links open files to whoever holds the link.'
+        Reference = 'https://learn.microsoft.com/sharepoint/turn-external-sharing-on-or-off'
+        Run = {
+            $cap = Get-TAValue (Get-CPRData $script:CopilotPaths.SharePoint -Single) 'sharingCapability'
+            $name = switch ($cap) {
+                'externalUserAndGuestSharing' { 'Anyone (links that need no sign-in)' }
+                'externalUserSharingOnly' { 'New and existing guests' }
+                'existingExternalUserSharingOnly' { 'Existing guests only' }
+                'disabled' { 'Only people in the organisation' }
+                default { "$cap" }
+            }
+            $status = if ($cap -eq 'externalUserAndGuestSharing') { 'Warn' } else { 'Pass' }
+            @{ Status = $status; Detail = "SharePoint: $name. OneDrive not assessed: its level is only readable with SharePoint PowerShell." }
+        }
+    }
+    @{
+        Id = 'CPR-04'; Area = 'Oversharing'; Title = 'Public Microsoft 365 groups and Teams'
+        Recommendation = 'Make groups and teams private unless everyone in the organisation should read all their files. A public group''s site is open to every member, so Copilot can use it in anyone''s answers.'
+        Reference = 'https://learn.microsoft.com/copilot/microsoft-365/microsoft-365-copilot-blueprint-oversharing'
+        Run = {
+            $g = @(Get-CPRGroup)
+            if (-not $g) { return @{ Status = 'Info'; Detail = 'No Microsoft 365 groups.' } }
+            $pub = @($g | Where-Object { (Get-TAValue $_ 'visibility') -eq 'Public' })
+            $teams = @($pub | Where-Object { @(Get-TAValue $_ 'resourceProvisioningOptions') -contains 'Team' }).Count
+            $pct = Get-TAPercent $pub.Count $g.Count
+            $status = if (-not $pub) { 'Pass' } elseif ($pct -le 10) { 'Warn' } else { 'Fail' }
+            @{ Status = $status; Detail = "$($pub.Count) of $($g.Count) Microsoft 365 groups ($pct%) are public, $teams of them with a team."; Names = @($pub | ForEach-Object { $_['displayName'] }) }
+        }
+    }
+    @{
+        Id = 'CPR-05'; Area = 'Oversharing'; Title = 'Guest access'
+        Recommendation = 'Keep guests on limited or restricted directory access, and let only admins add guests to groups (AllowToAddGuests off, or guest rules in sensitivity labels). Guests in a group read everything its members can.'
+        Reference = 'https://learn.microsoft.com/entra/identity/users/groups-settings-cmdlets'
+        Run = {
+            $role = Get-TAValue (Get-CPRData $script:CopilotPaths.Authorization -Single) 'guestUserRoleId'
+            $access = (Get-CPRGroupSetting 'AllowGuestsToAccessGroups' 'True') -eq 'True'
+            $add = (Get-CPRGroupSetting 'AllowToAddGuests' 'True') -eq 'True'
+            $roleName = switch ($role) {
+                $script:CopilotIds.GuestSameAsMember { 'the same as members' }
+                $script:CopilotIds.GuestLimited { 'limited (the default)' }
+                $script:CopilotIds.GuestRestricted { 'restricted' }
+                default { "unknown role $role" }
+            }
+            $groups = if (-not $access) { 'guests cannot use groups' } elseif ($add) { 'group owners can add guests' } else { 'only admins can add guests to groups' }
+            $status = if ($role -eq $script:CopilotIds.GuestSameAsMember) { 'Fail' } elseif ($access -and $add) { 'Warn' } else { 'Pass' }
+            @{ Status = $status; Detail = "Guest directory access: $roleName; $groups." }
+        }
+    }
+    @{
+        Id = 'CPR-06'; Area = 'Lifecycle'; Title = 'Ownerless groups and Teams'
+        Recommendation = 'Give every group at least two owners, and turn on the ownerless group policy so members are asked to take over. Nobody reviews access to a group without an owner.'
+        Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
+        Run = {
+            $g = @(Get-CPRGroup)
+            if (-not $g) { return @{ Status = 'Info'; Detail = 'No Microsoft 365 groups.' } }
+            $none = @($g | Where-Object { Test-CPRNoOwner $_ })
+            $pct = Get-TAPercent $none.Count $g.Count
+            $status = if (-not $none) { 'Pass' } elseif ($pct -le 5) { 'Warn' } else { 'Fail' }
+            @{ Status = $status; Detail = "$($none.Count) of $($g.Count) Microsoft 365 groups ($pct%) have no owner."; Names = @($none | ForEach-Object { $_['displayName'] }) }
+        }
+    }
+    @{
+        Id = 'CPR-07'; Area = 'Lifecycle'; Title = 'Inactive sites'
+        Recommendation = 'Archive or delete sites nobody has used for six months, after checking with their owners. Old content gives Copilot out-of-date answers and keeps old permissions alive.'
+        Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
+        Run = {
+            $sites = @(Get-CPRData $script:CopilotPaths.SiteUsage | Where-Object { -not (Get-TAValue $_ 'isDeleted') })
+            if (-not $sites) { return @{ Status = 'Info'; Detail = 'No SharePoint sites in the usage report.' } }
+            $cut = $script:Now.AddDays(-180)
+            $stale = @($sites | Where-Object { $d = Get-TAValue $_ 'lastActivityDate'; -not $d -or [datetime]$d -lt $cut })
+            $pct = Get-TAPercent $stale.Count $sites.Count
+            $status = if ($pct -lt 10) { 'Pass' } elseif ($pct -le 25) { 'Warn' } else { 'Fail' }
+            $concealed = try { [bool](Get-TAValue (Get-CPRData $script:CopilotPaths.ReportSettings -Single) 'displayConcealedNames') } catch { $false }
+            $detail = "$($stale.Count) of $($sites.Count) sites ($pct%) have had no activity for 180 days."
+            if ($concealed) { $detail += ' Site names are concealed in Microsoft 365 reports, so they are not listed.' }
+            $names = if ($concealed) { @() } else { @($stale | ForEach-Object { $_['siteUrl'] }) }
+            @{ Status = $status; Detail = $detail; Names = $names }
+        }
+    }
+    @{
+        Id = 'CPR-08'; Area = 'Sensitivity labels'; Title = 'Sensitivity labels exist'; Licence = @('Labels')
+        Recommendation = 'Create a small set of labels (for example Public, General, Confidential, Highly Confidential). Copilot shows the label of the files it used and gives its answer the highest one.'
+        Reference = 'https://learn.microsoft.com/purview/get-started-with-sensitivity-labels'
+        Run = {
+            $labels = @(Get-CPRLabel)
+            $status = if ($labels.Count -ge 3) { 'Pass' } elseif ($labels.Count) { 'Warn' } else { 'Fail' }
+            $detail = if ($labels.Count) { "$($labels.Count) sensitivity labels are turned on." } else { 'No sensitivity labels are turned on.' }
+            @{ Status = $status; Detail = $detail; Names = @($labels | ForEach-Object { $_['displayName'] }) }
+        }
+    }
+    @{
+        Id = 'CPR-10'; Area = 'Sensitivity labels'; Title = 'Labels for groups and sites'; Licence = @('Labels', 'EntraP1')
+        Recommendation = 'Turn on labels for groups and sites (EnableMIPLabels), then publish a label scoped to groups and sites, so a team''s privacy and guest access follow its label.'
+        Reference = 'https://learn.microsoft.com/purview/sensitivity-labels-teams-groups-sites'
+        Run = {
+            $on = (Get-CPRGroupSetting 'EnableMIPLabels' 'False') -eq 'True'
+            $scoped = @(Get-CPRLabel | Where-Object { @("$(Get-TAValue $_ 'applicableTo')".Split(',').Trim()) -match '^(site|unifiedGroup)$' })
+            $labels = "$($scoped.Count) label(s) scoped to groups and sites"
+            if (-not $on) { return @{ Status = 'Fail'; Detail = "Labels for groups and sites are turned off (EnableMIPLabels); $labels." } }
+            if (-not $scoped) { return @{ Status = 'Warn'; Detail = 'Labels for groups and sites are turned on, but no label is scoped to groups and sites.' } }
+            @{ Status = 'Pass'; Detail = "Labels for groups and sites are turned on; $labels."; Names = @($scoped | ForEach-Object { $_['displayName'] }) }
+        }
+    }
+)
+
 #endregion
 
 #region Running and reporting
@@ -402,16 +587,7 @@ function Invoke-TenantAssessment {
     foreach ($c in $script:Checks) {
         if ($Only -and $Only -notcontains $c.Id) { continue }
         if ($Skip -and $Skip -contains $c.Id) { continue }
-        try {
-            $r = & $c.Run
-        }
-        catch {
-            $msg = $_.Exception.Message
-            $why = if ($msg -match '403|Forbidden|Authorization_RequestDenied') { 'Not readable: a Graph permission is missing, or the tenant lacks the licence this needs.' }
-            elseif ($msg -match '404|NotFound|Resource not found') { 'Not available in this tenant.' }
-            else { $msg }
-            $r = @{ Status = 'Error'; Detail = $why }
-        }
+        $r = Invoke-TACheckRun $c
         $result = [pscustomobject]@{
             Id              = $c.Id
             Area            = $c.Area
@@ -421,6 +597,97 @@ function Invoke-TenantAssessment {
             CyberEssentials = [bool]$c['CE']
             Recommendation  = $c.Recommendation
             Reference       = $c.Reference
+        }
+        if ($IncludeNames) { $result | Add-Member -NotePropertyName Names -NotePropertyValue @(Get-TAValue $r 'Names') }
+        $result
+    }
+}
+
+function Get-CopilotReadinessCheck {
+    <#
+    .SYNOPSIS
+        Lists the Copilot readiness checks and the licence each one depends on.
+    #>
+    [CmdletBinding()]
+    param()
+    $script:CopilotChecks | ForEach-Object {
+        [pscustomobject]@{ Id = $_.Id; Area = $_.Area; Title = $_.Title; Licence = (@($_['Licence'] | Where-Object { $_ } | ForEach-Object { $script:Licences[$_].Name }) -join ' and ') }
+    }
+}
+
+function Connect-CopilotReadiness {
+    <#
+    .SYNOPSIS
+        Signs in to Microsoft Graph for the Copilot readiness checks, read-only.
+    .DESCRIPTION
+        Delegated (the default): sign in as a Global Reader and consent to the read-only scopes.
+        App-only: give -ClientId with -CertificateThumbprint (Windows certificate store) or
+        -Certificate. The app needs the same names as application permissions, all .Read.
+    .EXAMPLE
+        Connect-CopilotReadiness -TenantId contoso.onmicrosoft.com
+    .EXAMPLE
+        Connect-CopilotReadiness -TenantId $tenant -ClientId $app -CertificateThumbprint $thumb
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'Delegated')]
+    param(
+        [Parameter(ParameterSetName = 'Delegated')]
+        [Parameter(ParameterSetName = 'Thumbprint', Mandatory)]
+        [Parameter(ParameterSetName = 'Certificate', Mandatory)]
+        [string]$TenantId,
+        [Parameter(ParameterSetName = 'Delegated')][switch]$UseDeviceCode,
+        [Parameter(ParameterSetName = 'Thumbprint', Mandatory)]
+        [Parameter(ParameterSetName = 'Certificate', Mandatory)]
+        [string]$ClientId,
+        [Parameter(ParameterSetName = 'Thumbprint', Mandatory)][string]$CertificateThumbprint,
+        [Parameter(ParameterSetName = 'Certificate', Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate
+    )
+    $p = @{ NoWelcome = $true }
+    if ($TenantId) { $p.TenantId = $TenantId }
+    switch ($PSCmdlet.ParameterSetName) {
+        'Delegated' { $p.Scopes = $script:CopilotScopes; if ($UseDeviceCode) { $p.UseDeviceCode = $true } }
+        'Thumbprint' { $p.ClientId = $ClientId; $p.CertificateThumbprint = $CertificateThumbprint }
+        'Certificate' { $p.ClientId = $ClientId; $p.Certificate = $Certificate }
+    }
+    Connect-MgGraph @p
+}
+
+function Invoke-CopilotReadiness {
+    <#
+    .SYNOPSIS
+        Runs the read-only Copilot readiness checks and returns one result per check.
+    .DESCRIPTION
+        Status is Pass, Warn, Fail or Info; NotAssessed when the tenant lacks a licence the check
+        depends on ("Not assessed - needs ...", with an en dash); Error when it couldn't run, with the reason. One
+        check failing to run never stops the rest. Names only with -IncludeNames.
+    .EXAMPLE
+        Connect-CopilotReadiness
+        Invoke-CopilotReadiness | Format-Table Id, Status, Title, Detail -Wrap
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$Only,
+        [string[]]$Skip,
+        [switch]$IncludeNames
+    )
+    $script:Cache = @{}
+    $script:Now = [datetime]::UtcNow
+    $plans = Get-CPRServicePlan   # $null if unreadable: then every check runs and stands on its own
+
+    foreach ($c in $script:CopilotChecks) {
+        if ($Only -and $Only -notcontains $c.Id) { continue }
+        if ($Skip -and $Skip -contains $c.Id) { continue }
+        $licences = @($c['Licence'] | Where-Object { $_ } | ForEach-Object { $script:Licences[$_] })
+        $missing = if ($null -ne $plans) { @($licences | Where-Object { -not @($_.Plans | Where-Object { $plans.Contains($_) }).Count }) } else { @() }
+        $r = if ($missing) { @{ Status = 'NotAssessed'; Detail = "Not assessed $([char]0x2013) needs $(@($missing | ForEach-Object { $_.Name }) -join ' and ')." } } else { Invoke-TACheckRun $c }
+        $result = [pscustomobject]@{
+            Id             = $c.Id
+            Area           = $c.Area
+            Title          = $c.Title
+            Status         = $r.Status
+            Detail         = $r.Detail
+            Licence        = (@($licences | ForEach-Object { $_.Name }) -join ' and ')
+            Recommendation = $c.Recommendation
+            Reference      = $c.Reference
         }
         if ($IncludeNames) { $result | Add-Member -NotePropertyName Names -NotePropertyValue @(Get-TAValue $r 'Names') }
         $result
@@ -487,4 +754,5 @@ function ConvertTo-TenantAssessmentReport {
 
 #endregion
 
-Export-ModuleMember -Function Get-TACheck, Connect-TenantAssessment, Invoke-TenantAssessment, ConvertTo-TenantAssessmentReport
+Export-ModuleMember -Function Get-TACheck, Connect-TenantAssessment, Invoke-TenantAssessment, ConvertTo-TenantAssessmentReport,
+    Get-CopilotReadinessCheck, Connect-CopilotReadiness, Invoke-CopilotReadiness

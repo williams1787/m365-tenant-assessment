@@ -4,6 +4,8 @@
 #   New-CopilotFakeTenant -Tenant TypicalSchool  education licences, no Copilot, half done
 #   New-CopilotFakeTenant -Tenant WideOpen       Copilot bought, nothing else done
 #
+# Use-CopilotFakeTenant serves one to the module by mocking Invoke-TAGraph.
+#
 # Each returns @{ Name; Description; Graph = @{ '<version>/<path>' = response }; Cmdlets = @{ '<cmdlet>' = output } }.
 # Graph keys include the version ('v1.0/' or 'beta/') because some checks need beta.
 # Shapes follow Microsoft Learn. Where Learn documents a cmdlet's parameters but not what its Get-
@@ -115,7 +117,7 @@ function New-CopilotFakeTenant {
             $domain = 'fabrikam.example'
             $graph = @{
                 $p.Skus = @{ value = @(
-                        New-CopilotFakeSku -PartNumber 'SPE_E5' -Plans 'EXCHANGE_S_ENTERPRISE', 'SHAREPOINTENTERPRISE', 'MIP_S_CLP2' -Units 300
+                        New-CopilotFakeSku -PartNumber 'SPE_E5' -Plans 'EXCHANGE_S_ENTERPRISE', 'SHAREPOINTENTERPRISE', 'MIP_S_CLP1', 'MIP_S_CLP2', 'AAD_PREMIUM', 'RMS_S_PREMIUM' -Units 300
                         New-CopilotFakeSku -PartNumber 'Microsoft_365_Copilot' -Plans $ids.CopilotServicePlan, 'GRAPH_CONNECTORS_COPILOT' -Units 50 -Number 2
                     ) }
                 $p.SharePoint = @{ sharingCapability = 'existingExternalUserSharingOnly'; sharingDomainRestrictionMode = 'allowList'; sharingAllowedDomainList = @('partner.example'); isResharingByExternalUsersEnabled = $false }
@@ -162,7 +164,7 @@ function New-CopilotFakeTenant {
             $page2 = "$($p.Groups)&`$skiptoken=page2"
             $graph = @{
                 $p.Skus = @{ value = @(
-                        New-CopilotFakeSku -PartNumber 'M365EDU_A3_FACULTY' -Plans 'EXCHANGE_S_ENTERPRISE', 'SHAREPOINTENTERPRISE_EDU', 'MIP_S_CLP1' -Units 180
+                        New-CopilotFakeSku -PartNumber 'M365EDU_A3_FACULTY' -Plans 'EXCHANGE_S_ENTERPRISE', 'SHAREPOINTENTERPRISE_EDU', 'MIP_S_CLP1', 'AAD_PREMIUM', 'RMS_S_PREMIUM' -Units 180
                         New-CopilotFakeSku -PartNumber 'M365EDU_A3_STUUSEBNFT' -Plans 'EXCHANGE_S_ENTERPRISE', 'SHAREPOINTENTERPRISE_EDU' -Units 1200 -Number 2
                     ) }
                 $p.SharePoint = @{ sharingCapability = 'externalUserAndGuestSharing'; sharingDomainRestrictionMode = 'none'; isResharingByExternalUsersEnabled = $true }
@@ -201,7 +203,7 @@ function New-CopilotFakeTenant {
             $domain = 'adatum.example'
             $graph = @{
                 $p.Skus = @{ value = @(
-                        New-CopilotFakeSku -PartNumber 'O365_BUSINESS_PREMIUM' -Plans 'EXCHANGE_S_STANDARD', 'SHAREPOINTSTANDARD' -Units 60
+                        New-CopilotFakeSku -PartNumber 'SPB' -Plans 'EXCHANGE_S_STANDARD', 'SHAREPOINTSTANDARD', 'AAD_PREMIUM', 'RMS_S_PREMIUM', 'BPOS_S_DlpAddOn' -Units 60
                         New-CopilotFakeSku -PartNumber 'Microsoft_365_Copilot' -Plans $ids.CopilotServicePlan -Units 60 -Number 2
                     ) }
                 $p.SharePoint = @{ sharingCapability = 'externalUserAndGuestSharing'; sharingDomainRestrictionMode = 'none'; isResharingByExternalUsersEnabled = $true }
@@ -228,4 +230,16 @@ function New-CopilotFakeTenant {
     }
 
     @{ Name = $Tenant; Domain = $domain; Description = $description; Graph = $graph; Cmdlets = $cmdlets }
+}
+
+function Use-CopilotFakeTenant {
+    # Mocks Graph with $Tenant (from New-CopilotFakeTenant, perhaps changed). Call inside It/BeforeAll.
+    # An unknown URL fails as Graph would, with a 404.
+    param([Parameter(Mandatory)][hashtable]$Tenant)
+    $script:CopilotFake = $Tenant
+    Mock -ModuleName TenantAssessment Invoke-TAGraph {
+        $path = $Uri -replace '^https://graph\.microsoft\.com/', ''
+        if ($script:CopilotFake.Graph.ContainsKey($path)) { return $script:CopilotFake.Graph[$path] }
+        throw "Response status code does not indicate success: 404 (NotFound). $path"
+    }
 }
