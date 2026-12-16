@@ -7,8 +7,8 @@ the ones Microsoft asks in its
 is content overshared, is sensitive content labelled, does DLP stop Copilot using it, and is old
 content cleared away.
 
-Status: **all 15 checks and the sharing scan are built** (phases 2-4), tested against the
-made-up tenants below; the readiness report comes next. Nothing here has been run against a
+Status: **all 15 checks, the sharing scan and the readiness report are built** (phases 2-5),
+tested against the made-up tenants below; the README rewrite and the test-tenant guide come next. Nothing here has been run against a
 real tenant. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
 December 2026.
 
@@ -155,6 +155,15 @@ If the subscriptions can't be read, every check runs and its own result stands.
     answers. Not documented on Learn, so an inference.
 27. **OneDrive accounts are left out of the scan.** `getAllSites` returns them as personal sites;
     their addresses carry people's names, and CPR-01 already covers OneDrive's sharing level.
+28. **Microsoft's order has three steps, not four** (found in Phase 5). The Copilot blueprint's pillars
+    are remediate oversharing, set up guardrails, and meet regulations. The report keeps the brief's
+    four areas inside that order: oversharing; labels and DLP (both guardrails); then lifecycle and
+    audit. Purview's agent deployment model also starts with "turn on auditing", which is why the
+    audit log decides the verdict alongside oversharing.
+29. **Microsoft gives no Ready / Not ready rule.** The verdict is this tool's own. It is printed in
+    full on every report so a reader can disagree with it.
+30. **Ownerless groups sit under lifecycle.** Learn files ownership under site lifecycle management, so
+    CPR-06 is a lifecycle finding and doesn't make a tenant Not ready on its own.
 
 ## What app-only Graph can't read
 
@@ -196,5 +205,5 @@ All names and domains are made up (`.example`).
 4. Optional oversharing scan (`-ScanSharing`): per-site link counts and Everyone grants, top 20
    riskiest sites, `-MaxSites`, `-RedactSiteNames`, progress and resume. No file names in output. (done; CPR-16)
 5. Readiness report: Ready / Ready with conditions / Not ready, with the rule shown; findings in
-   Microsoft's order (oversharing, labels, DLP, lifecycle); quick wins; samples in `/samples/`.
+   Microsoft's order (oversharing, labels, DLP, lifecycle); quick wins; samples in `/samples/`. (done)
 6. README for readers and `docs/run-against-a-test-tenant.md`.
