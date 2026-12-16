@@ -70,6 +70,29 @@ $script:Licences = @{
     EntraP1 = @{ Name = 'Entra ID P1'; Plans = @('AAD_PREMIUM', 'AAD_PREMIUM_P2') }
     Copilot = @{ Name = 'Microsoft 365 Copilot'; Plans = @('M365_COPILOT_BUSINESS_CHAT') }
 }
+# The only PowerShell cmdlets the Copilot checks may run, each with the connection it needs. All are
+# Get- cmdlets; Invoke-TACmdlet refuses anything else and a test checks the source.
+$script:CopilotCmdlets = [ordered]@{
+    'Get-SPOTenant'                     = 'SharePoint'
+    'Get-SPOSite'                       = 'SharePoint'
+    'Get-SPOTenantRestrictedSearchMode' = 'SharePoint'
+    'Get-LabelPolicy'                   = 'Purview'
+    'Get-DlpCompliancePolicy'           = 'Purview'
+    'Get-RetentionCompliancePolicy'     = 'Purview'
+    'Get-AppRetentionCompliancePolicy'  = 'Purview'
+    'Get-AdminAuditLogConfig'           = 'ExchangeOnline'
+}
+# Exchange Online's cmdlets are loaded with a prefix: Get-AdminAuditLogConfig also exists in
+# Security & Compliance PowerShell, where UnifiedAuditLogIngestionEnabled always reads False.
+$script:CmdletPrefix = @{ ExchangeOnline = 'Exo' }
+$script:Sources = @{
+    SharePoint     = 'SharePoint Online PowerShell (Connect-CopilotReadiness -SharePointAdminUrl)'
+    Purview        = 'Security & Compliance PowerShell (Connect-CopilotReadiness -Organization)'
+    ExchangeOnline = 'Exchange Online PowerShell (Connect-CopilotReadiness -Organization)'
+}
+$script:Connected = @{ SharePoint = $false; Purview = $false; ExchangeOnline = $false }
+$script:ConnectionNote = @{}   # why a connection failed, shown in the Not assessed reason
+$script:ServicePlans = $null
 
 #region Graph plumbing
 
@@ -155,10 +178,66 @@ function Get-TAErrorReason([string]$Message) {
 }
 
 function Invoke-TACheckRun($Check) {
-    # Runs one check. A check that throws becomes an Error result with the likely reason.
+    # Runs one check. A check that throws becomes an Error result with the likely reason, or
+    # NotAssessed when what it needs (a connection, a module, a role) isn't there.
     try { $r = & $Check.Run }
-    catch { $r = @{ Status = 'Error'; Detail = (Get-TAErrorReason $_.Exception.Message) } }
+    catch {
+        $r = if ($_.FullyQualifiedErrorId -like 'TANotAssessed*') { @{ Status = 'NotAssessed'; Detail = "Not assessed $([char]0x2013) $($_.Exception.Message)." } }
+        else { @{ Status = 'Error'; Detail = (Get-TAErrorReason $_.Exception.Message) } }
+    }
     $r
+}
+
+function Get-TANotAssessedRecord([string]$Reason) {
+    [System.Management.Automation.ErrorRecord]::new([System.Exception]::new($Reason), 'TANotAssessed', 'NotEnabled', $null)
+}
+
+function Invoke-TACmdletCore {
+    # The only place a PowerShell cmdlet runs (mocked in the tests). Invoke-TACmdlet decides what may.
+    param([string]$Name, [string]$Command, [hashtable]$Parameters)
+    Write-Verbose "Running $Name as $Command"
+    & $Command @Parameters
+}
+
+function Invoke-TACmdlet {
+    # Runs one cmdlet from $script:CopilotCmdlets, cached for the run. Read-only by design.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [hashtable]$Parameters = @{})
+    if (-not $script:CopilotCmdlets.Contains($Name) -or $Name -notlike 'Get-*') { throw "Not an allowed read-only cmdlet: $Name" }
+    $source = $script:CopilotCmdlets[$Name]
+    if (-not $script:Connected[$source]) {
+        $why = if ($script:ConnectionNote[$source]) { "needs $($script:Sources[$source]); it didn't connect: $($script:ConnectionNote[$source])" } else { "needs $($script:Sources[$source])" }
+        throw (Get-TANotAssessedRecord $why)
+    }
+    $key = "cmdlet:$Name " + (($Parameters.Keys | Sort-Object | ForEach-Object { "$_=$($Parameters[$_])" }) -join ' ')
+    if ($script:Cache.ContainsKey($key)) { return $script:Cache[$key] }
+    $command = if ($script:CmdletPrefix[$source]) { $Name -replace '^Get-', "Get-$($script:CmdletPrefix[$source])" } else { $Name }
+    try { $out = @(Invoke-TACmdletCore -Name $Name -Command $command -Parameters $Parameters) }
+    catch [System.Management.Automation.CommandNotFoundException] {
+        throw (Get-TANotAssessedRecord "$Name isn't available: its module isn't loaded, or the role doesn't include it")
+    }
+    catch {
+        if ($_.Exception.Message -match '(?i)access.{0,10}denied|not authori[sz]ed|forbidden|\b40[13]\b') { throw (Get-TANotAssessedRecord "the account's role can't run $Name") }
+        throw
+    }
+    $script:Cache[$key] = $out
+    $out
+}
+
+function Get-CPROptional([string]$Name) {
+    # A cmdlet's output, or $null when its connection isn't there (for checks with an optional part).
+    try { , @(Invoke-TACmdlet $Name) } catch { if ($_.FullyQualifiedErrorId -like 'TANotAssessed*') { $null } else { throw } }
+}
+
+function Test-CPRLicensed([string]$Licence) {
+    # True when the tenant has the licence, or when licences couldn't be read.
+    if ($null -eq $script:ServicePlans) { return $true }
+    [bool]@($script:Licences[$Licence].Plans | Where-Object { $script:ServicePlans.Contains($_) }).Count
+}
+
+function Get-TAProp($Object, [string]$Name) {
+    # A property of a cmdlet's output object, or $null when it has none (StrictMode-safe).
+    if ($null -ne $Object -and $Object.PSObject.Properties[$Name]) { $Object.$Name } else { $null }
 }
 
 function Get-CPRData([string]$Path, [switch]$Single) { Get-TAData "$script:GraphRoot/$Path" -Single:$Single }
@@ -423,23 +502,57 @@ $script:Checks = @(
 
 # Copilot readiness checks (Invoke-CopilotReadiness). Same shape as above, plus Licence: the keys of
 # $script:Licences a check needs. Without one, the check is NotAssessed rather than failed.
-# Ids follow docs/copilot-readiness/plan.md; the rest arrive with SharePoint and Purview PowerShell.
+# Ids follow docs/copilot-readiness/plan.md. Checks that need PowerShell go through Invoke-TACmdlet.
 $script:CopilotChecks = @(
     @{
         Id = 'CPR-01'; Area = 'Oversharing'; Title = 'External sharing level'
         Recommendation = 'Set SharePoint to "New and existing guests" or tighter, so everyone outside the organisation signs in. Anyone links open files to whoever holds the link.'
         Reference = 'https://learn.microsoft.com/sharepoint/turn-external-sharing-on-or-off'
         Run = {
-            $cap = Get-TAValue (Get-CPRData $script:CopilotPaths.SharePoint -Single) 'sharingCapability'
-            $name = switch ($cap) {
-                'externalUserAndGuestSharing' { 'Anyone (links that need no sign-in)' }
-                'externalUserSharingOnly' { 'New and existing guests' }
-                'existingExternalUserSharingOnly' { 'Existing guests only' }
-                'disabled' { 'Only people in the organisation' }
-                default { "$cap" }
+            # Graph and Get-SPOTenant spell the same four levels differently; compare them case-insensitively.
+            $names = @{
+                externalUserAndGuestSharing = 'Anyone (links that need no sign-in)'; externalUserSharingOnly = 'New and existing guests'
+                existingExternalUserSharingOnly = 'Existing guests only'; disabled = 'Only people in the organisation'
             }
-            $status = if ($cap -eq 'externalUserAndGuestSharing') { 'Warn' } else { 'Pass' }
-            @{ Status = $status; Detail = "SharePoint: $name. OneDrive not assessed: its level is only readable with SharePoint PowerShell." }
+            $cap = "$(Get-TAValue (Get-CPRData $script:CopilotPaths.SharePoint -Single) 'sharingCapability')"
+            $detail = "SharePoint: $($names[$cap] ?? $cap)."
+            $anyone = $cap -eq 'externalUserAndGuestSharing'
+            $spo = Get-CPROptional 'Get-SPOTenant'
+            if ($spo) {
+                $od = "$(Get-TAProp $spo[0] 'OneDriveSharingCapability')"
+                $detail += " OneDrive: $($names[$od] ?? $od)."
+                $anyone = $anyone -or $od -eq 'ExternalUserAndGuestSharing'
+            }
+            else { $detail += " OneDrive not assessed: it needs $($script:Sources.SharePoint)." }
+            @{ Status = $(if ($anyone) { 'Warn' } else { 'Pass' }); Detail = $detail }
+        }
+    }
+    @{
+        Id = 'CPR-02'; Area = 'Oversharing'; Title = 'Default sharing link'
+        Recommendation = 'Make "Specific people" with view access the default link. With "People in your organization" as the default, every quick share opens a file to everyone, and Copilot to them.'
+        Reference = 'https://learn.microsoft.com/sharepoint/change-default-sharing-link'
+        Run = {
+            $t = @(Invoke-TACmdlet 'Get-SPOTenant')[0]
+            $type = "$(Get-TAProp $t 'DefaultSharingLinkType')"; $perm = "$(Get-TAProp $t 'DefaultLinkPermission')"
+            $typeName = switch ($type) {
+                'Direct' { 'specific people' }; 'Internal' { 'people in the organisation' }; 'AnonymousAccess' { 'Anyone' }
+                'None' { 'none set (the most permissive link allowed)' }; default { $type }
+            }
+            $status = if ($type -in 'AnonymousAccess', 'None') { 'Fail' } elseif ($type -eq 'Internal' -or $perm -eq 'Edit') { 'Warn' } else { 'Pass' }
+            @{ Status = $status; Detail = "Default link: $typeName, $($perm.ToLower()) access." }
+        }
+    }
+    @{
+        Id = 'CPR-03'; Area = 'Oversharing'; Title = 'Anyone links expire'
+        Recommendation = 'If Anyone links stay on, make them expire (30 days or less) and view-only. Without an expiry, every Anyone link ever made still works.'
+        Reference = 'https://learn.microsoft.com/sharepoint/collaboration-options'
+        Run = {
+            $t = @(Invoke-TACmdlet 'Get-SPOTenant')[0]
+            $anyone = 'ExternalUserAndGuestSharing' -in "$(Get-TAProp $t 'SharingCapability')", "$(Get-TAProp $t 'OneDriveSharingCapability')"
+            if (-not $anyone) { return @{ Status = 'Pass'; Detail = 'Anyone links are turned off.' } }
+            $days = [int](Get-TAProp $t 'RequireAnonymousLinksExpireInDays')
+            if ($days -eq 0) { return @{ Status = 'Fail'; Detail = 'Anyone links are on and never expire.' } }
+            @{ Status = $(if ($days -le 30) { 'Pass' } else { 'Warn' }); Detail = "Anyone links are on and expire after $days days." }
         }
     }
     @{
@@ -476,7 +589,7 @@ $script:CopilotChecks = @(
         }
     }
     @{
-        Id = 'CPR-06'; Area = 'Lifecycle'; Title = 'Ownerless groups and Teams'
+        Id = 'CPR-06'; Area = 'Lifecycle and audit'; Title = 'Ownerless groups and Teams'
         Recommendation = 'Give every group at least two owners, and turn on the ownerless group policy so members are asked to take over. Nobody reviews access to a group without an owner.'
         Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
         Run = {
@@ -489,7 +602,7 @@ $script:CopilotChecks = @(
         }
     }
     @{
-        Id = 'CPR-07'; Area = 'Lifecycle'; Title = 'Inactive sites'
+        Id = 'CPR-07'; Area = 'Lifecycle and audit'; Title = 'Inactive sites'
         Recommendation = 'Archive or delete sites nobody has used for six months, after checking with their owners. Old content gives Copilot out-of-date answers and keeps old permissions alive.'
         Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
         Run = {
@@ -518,6 +631,19 @@ $script:CopilotChecks = @(
         }
     }
     @{
+        Id = 'CPR-09'; Area = 'Sensitivity labels'; Title = 'Labels are published'; Licence = @('Labels')
+        Recommendation = 'Publish the labels to everyone with a label policy, and check it has finished distributing. A label nobody can see is never applied.'
+        Reference = 'https://learn.microsoft.com/purview/create-sensitivity-labels'
+        Run = {
+            $live = @(Invoke-TACmdlet 'Get-LabelPolicy' | Where-Object { (Get-TAProp $_ 'Enabled') -ne $false -and "$(Get-TAProp $_ 'Mode')" -ne 'Disable' -and @(Get-TAProp $_ 'Labels').Count })
+            if (-not $live) { return @{ Status = 'Fail'; Detail = 'No label policy publishes labels.' } }
+            $toAll = @($live | Where-Object { @(Get-TAProp $_ 'ExchangeLocation' | ForEach-Object { "$_" }) -contains 'All' -and "$(Get-TAProp $_ 'DistributionStatus')" -eq 'Success' })
+            $names = @($live | ForEach-Object { $_.Name })
+            if ($toAll) { return @{ Status = 'Pass'; Detail = "$($live.Count) label policy(ies); '$($toAll[0].Name)' publishes $(@($toAll[0].Labels).Count) labels to everyone."; Names = $names } }
+            @{ Status = 'Warn'; Detail = "$($live.Count) label policy(ies), but none is published to everyone and fully distributed."; Names = $names }
+        }
+    }
+    @{
         Id = 'CPR-10'; Area = 'Sensitivity labels'; Title = 'Labels for groups and sites'; Licence = @('Labels', 'EntraP1')
         Recommendation = 'Turn on labels for groups and sites (EnableMIPLabels), then publish a label scoped to groups and sites, so a team''s privacy and guest access follow its label.'
         Reference = 'https://learn.microsoft.com/purview/sensitivity-labels-teams-groups-sites'
@@ -528,6 +654,86 @@ $script:CopilotChecks = @(
             if (-not $on) { return @{ Status = 'Fail'; Detail = "Labels for groups and sites are turned off (EnableMIPLabels); $labels." } }
             if (-not $scoped) { return @{ Status = 'Warn'; Detail = 'Labels for groups and sites are turned on, but no label is scoped to groups and sites.' } }
             @{ Status = 'Pass'; Detail = "Labels for groups and sites are turned on; $labels."; Names = @($scoped | ForEach-Object { $_['displayName'] }) }
+        }
+    }
+    @{
+        Id = 'CPR-11'; Area = 'Data loss prevention'; Title = 'DLP policies are enforced'
+        Recommendation = 'Turn on at least one DLP policy for SharePoint, OneDrive, Exchange and Teams once its test results look right. A policy in test mode stops nothing.'
+        Reference = 'https://learn.microsoft.com/purview/dlp-learn-about-dlp'
+        Run = {
+            $p = @(Invoke-TACmdlet 'Get-DlpCompliancePolicy' | Where-Object { (Get-TAProp $_ 'Enabled') -ne $false })
+            $on = @($p | Where-Object { "$(Get-TAProp $_ 'Mode')" -eq 'Enable' })
+            $test = @($p | Where-Object { "$(Get-TAProp $_ 'Mode')" -like 'TestWith*' })
+            $names = @($p | ForEach-Object { $_.Name })
+            if ($on) { return @{ Status = 'Pass'; Detail = "$($on.Count) DLP policy(ies) enforced, $($test.Count) in test mode."; Names = $names } }
+            if ($test) { return @{ Status = 'Warn'; Detail = "$($test.Count) DLP policy(ies), all in test mode."; Names = $names } }
+            @{ Status = 'Fail'; Detail = 'No DLP policies are turned on.' }
+        }
+    }
+    @{
+        Id = 'CPR-12'; Area = 'Data loss prevention'; Title = 'DLP covers Microsoft 365 Copilot'; Licence = @('Copilot')
+        Recommendation = 'Add a DLP policy for the Microsoft 365 Copilot location: block sensitive information in prompts and, with E5/A5, stop Copilot using files and emails with your most sensitive labels.'
+        Reference = 'https://learn.microsoft.com/purview/dlp-microsoft365-copilot-location-learn-about'
+        Run = {
+            # How Get-DlpCompliancePolicy shows the Copilot location isn't documented: accept either the
+            # CopilotExperiences enforcement plane or the location id in Locations.
+            $copilot = @(Invoke-TACmdlet 'Get-DlpCompliancePolicy' | Where-Object {
+                    (Get-TAProp $_ 'Enabled') -ne $false -and
+                    (@(Get-TAProp $_ 'EnforcementPlanes' | ForEach-Object { "$_" }) -contains 'CopilotExperiences' -or "$(Get-TAProp $_ 'Locations')" -match $script:CopilotIds.CopilotDlpLocation)
+                })
+            $on = @($copilot | Where-Object { "$(Get-TAProp $_ 'Mode')" -eq 'Enable' })
+            $names = @($copilot | ForEach-Object { $_.Name })
+            if ($on) { return @{ Status = 'Pass'; Detail = "$($on.Count) enforced DLP policy(ies) cover Microsoft 365 Copilot."; Names = $names } }
+            if ($copilot) { return @{ Status = 'Warn'; Detail = "$($copilot.Count) DLP policy(ies) cover Microsoft 365 Copilot, all in test mode."; Names = $names } }
+            @{ Status = 'Fail'; Detail = 'No DLP policy covers Microsoft 365 Copilot.' }
+        }
+    }
+    @{
+        Id = 'CPR-13'; Area = 'Lifecycle and audit'; Title = 'Retention, including Copilot interactions'
+        Recommendation = 'Retain (or delete) content in SharePoint, OneDrive and Exchange on purpose, and add a policy for the "Microsoft Copilot experiences" location. "Teams chats and Copilot interactions" policies stop covering Copilot on 15 January 2027.'
+        Reference = 'https://learn.microsoft.com/purview/retention-policies-copilot'
+        Run = {
+            $live = { param($p) (Get-TAProp $p 'Enabled') -ne $false -and "$(Get-TAProp $p 'Mode')" -eq 'Enforce' }
+            $ret = @(Invoke-TACmdlet 'Get-RetentionCompliancePolicy' -Parameters @{ DistributionDetail = $true } | Where-Object { & $live $_ })
+            $app = @(Invoke-TACmdlet 'Get-AppRetentionCompliancePolicy' | Where-Object { & $live $_ })
+            $where = [ordered]@{ Exchange = 'ExchangeLocation'; SharePoint = 'SharePointLocation'; OneDrive = 'OneDriveLocation' }
+            $missing = @($where.Keys | Where-Object { $prop = $where[$_]; -not @($ret | Where-Object { @(Get-TAProp $_ $prop).Count }) })
+            $copilot = [bool]@($app | Where-Object { @(Get-TAProp $_ 'Applications' | ForEach-Object { "$_" }) -contains 'User:M365Copilot' })
+            $legacy = [bool]@($ret | Where-Object { @(Get-TAProp $_ 'TeamsChatLocation').Count })
+            $needCopilot = Test-CPRLicensed 'Copilot'
+            if (-not $ret -and -not $app) { return @{ Status = 'Fail'; Detail = 'No retention policies are turned on.' } }
+            $parts = [System.Collections.Generic.List[string]]::new()
+            $parts.Add($(if ($missing) { "No retention for $($missing -join ', ')." } else { 'Exchange, SharePoint and OneDrive are covered.' }))
+            if ($needCopilot) {
+                if ($copilot) { $parts.Add('Copilot interactions are covered.') }
+                elseif ($legacy) { $parts.Add('Copilot interactions are covered only by a Teams chats and Copilot interactions policy, which stops covering Copilot on 15 January 2027.') }
+                else { $parts.Add('Copilot interactions are not covered.') }
+            }
+            $ok = -not $missing -and (-not $needCopilot -or $copilot)
+            @{ Status = $(if ($ok) { 'Pass' } else { 'Warn' }); Detail = ($parts -join ' ') }
+        }
+    }
+    @{
+        Id = 'CPR-14'; Area = 'Lifecycle and audit'; Title = 'Unified audit log is on'
+        Recommendation = 'Turn on auditing. Without it there is no record of who asked Copilot what, or which files it used to answer.'
+        Reference = 'https://learn.microsoft.com/purview/audit-log-enable-disable'
+        Run = {
+            $on = [bool](Get-TAProp @(Invoke-TACmdlet 'Get-AdminAuditLogConfig')[0] 'UnifiedAuditLogIngestionEnabled')
+            if ($on) { @{ Status = 'Pass'; Detail = 'The unified audit log is on.' } } else { @{ Status = 'Fail'; Detail = 'The unified audit log is off.' } }
+        }
+    }
+    @{
+        Id = 'CPR-15'; Area = 'Oversharing'; Title = 'Restricted Content Discovery'; Licence = @('Copilot')
+        Recommendation = 'While site permissions are being fixed, turn on Restricted Content Discovery for overshared sites so Copilot and org-wide search leave them out. Restricted SharePoint Search is retiring: move to RCD.'
+        Reference = 'https://learn.microsoft.com/sharepoint/restricted-content-discovery'
+        Run = {
+            $sites = @(Invoke-TACmdlet 'Get-SPOSite' -Parameters @{ Limit = 'All' })
+            $rcd = @($sites | Where-Object { Get-TAProp $_ 'RestrictContentOrgWideSearch' })
+            $mode = "$(Get-TAProp @(Invoke-TACmdlet 'Get-SPOTenantRestrictedSearchMode')[0] 'Mode')"
+            $detail = "Restricted Content Discovery is on for $($rcd.Count) of $($sites.Count) sites."
+            $names = @($rcd | ForEach-Object { $_.Url })
+            if ($mode -eq 'Enabled') { return @{ Status = 'Warn'; Detail = "$detail Restricted SharePoint Search is still on; it is retiring."; Names = $names } }
+            @{ Status = 'Info'; Detail = $detail; Names = $names }
         }
     }
 )
@@ -618,15 +824,26 @@ function Get-CopilotReadinessCheck {
 function Connect-CopilotReadiness {
     <#
     .SYNOPSIS
-        Signs in to Microsoft Graph for the Copilot readiness checks, read-only.
+        Signs in for the Copilot readiness checks: Graph always, the PowerShell services if asked.
     .DESCRIPTION
-        Delegated (the default): sign in as a Global Reader and consent to the read-only scopes.
-        App-only: give -ClientId with -CertificateThumbprint (Windows certificate store) or
-        -Certificate. The app needs the same names as application permissions, all .Read.
+        Graph, delegated (the default): sign in as a Global Reader and consent to the read-only
+        scopes. App-only: give -ClientId with -CertificateThumbprint (Windows certificate store) or
+        -Certificate; the app needs the same names as application permissions, all .Read.
+
+        -Organization (the tenant's primary .onmicrosoft.com domain) also connects Security &
+        Compliance PowerShell and Exchange Online PowerShell, loading only the Get- cmdlets the checks
+        use. Global Reader can read both. App-only needs Exchange.ManageAsApp on both resources.
+
+        -SharePointAdminUrl also connects SharePoint Online PowerShell. Optional: Microsoft has no
+        read-only role for it, so it needs a SharePoint Administrator (or, app-only, the SharePoint
+        Sites.FullControl.All application permission). Only Get-SPO cmdlets are run.
+
+        A service that won't connect (module missing, sign-in refused) is noted and its checks show as
+        Not assessed with the reason; the others still run.
     .EXAMPLE
-        Connect-CopilotReadiness -TenantId contoso.onmicrosoft.com
+        Connect-CopilotReadiness -TenantId contoso.onmicrosoft.com -Organization contoso.onmicrosoft.com
     .EXAMPLE
-        Connect-CopilotReadiness -TenantId $tenant -ClientId $app -CertificateThumbprint $thumb
+        Connect-CopilotReadiness -TenantId $tenant -ClientId $app -CertificateThumbprint $thumb -Organization contoso.onmicrosoft.com -SharePointAdminUrl https://contoso-admin.sharepoint.com
     #>
     [CmdletBinding(DefaultParameterSetName = 'Delegated')]
     param(
@@ -639,16 +856,36 @@ function Connect-CopilotReadiness {
         [Parameter(ParameterSetName = 'Certificate', Mandatory)]
         [string]$ClientId,
         [Parameter(ParameterSetName = 'Thumbprint', Mandatory)][string]$CertificateThumbprint,
-        [Parameter(ParameterSetName = 'Certificate', Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate
+        [Parameter(ParameterSetName = 'Certificate', Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate,
+        [string]$Organization,
+        [string]$SharePointAdminUrl
     )
+    $appOnly = $PSCmdlet.ParameterSetName -ne 'Delegated'
+    $cert = if ($PSCmdlet.ParameterSetName -eq 'Thumbprint') { @{ CertificateThumbprint = $CertificateThumbprint } } elseif ($appOnly) { @{ Certificate = $Certificate } } else { @{} }
+
     $p = @{ NoWelcome = $true }
     if ($TenantId) { $p.TenantId = $TenantId }
-    switch ($PSCmdlet.ParameterSetName) {
-        'Delegated' { $p.Scopes = $script:CopilotScopes; if ($UseDeviceCode) { $p.UseDeviceCode = $true } }
-        'Thumbprint' { $p.ClientId = $ClientId; $p.CertificateThumbprint = $CertificateThumbprint }
-        'Certificate' { $p.ClientId = $ClientId; $p.Certificate = $Certificate }
-    }
+    if ($appOnly) { $p.ClientId = $ClientId; $p += $cert }
+    else { $p.Scopes = $script:CopilotScopes; if ($UseDeviceCode) { $p.UseDeviceCode = $true } }
     Connect-MgGraph @p
+
+    $try = {
+        param($Source, [scriptblock]$Connect)
+        try { & $Connect; $script:Connected[$Source] = $true; $script:ConnectionNote.Remove($Source) }
+        catch { $script:Connected[$Source] = $false; $script:ConnectionNote[$Source] = $_.Exception.Message; Write-Warning "$($script:Sources[$Source]) not connected: $($_.Exception.Message)" }
+    }
+    if ($Organization) {
+        $exo = @{ Organization = $Organization; ShowBanner = $false }
+        if ($appOnly) { $exo.AppId = $ClientId; $exo += $cert }
+        $purview = @($script:CopilotCmdlets.Keys | Where-Object { $script:CopilotCmdlets[$_] -eq 'Purview' })
+        & $try 'Purview' { Connect-IPPSSession @exo -CommandName $purview }
+        & $try 'ExchangeOnline' { Connect-ExchangeOnline @exo -CommandName 'Get-AdminAuditLogConfig' -Prefix $script:CmdletPrefix.ExchangeOnline }
+    }
+    if ($SharePointAdminUrl) {
+        $spo = @{ Url = $SharePointAdminUrl }
+        if ($appOnly) { $spo.ClientId = $ClientId; $spo.TenantId = $TenantId; $spo += $cert }
+        & $try 'SharePoint' { Connect-SPOService @spo }
+    }
 }
 
 function Invoke-CopilotReadiness {
@@ -672,6 +909,7 @@ function Invoke-CopilotReadiness {
     $script:Cache = @{}
     $script:Now = [datetime]::UtcNow
     $plans = Get-CPRServicePlan   # $null if unreadable: then every check runs and stands on its own
+    $script:ServicePlans = $plans
 
     foreach ($c in $script:CopilotChecks) {
         if ($Only -and $Only -notcontains $c.Id) { continue }

@@ -233,10 +233,21 @@ function New-CopilotFakeTenant {
 }
 
 function Use-CopilotFakeTenant {
-    # Mocks Graph with $Tenant (from New-CopilotFakeTenant, perhaps changed). Call inside It/BeforeAll.
-    # An unknown URL fails as Graph would, with a 404.
-    param([Parameter(Mandatory)][hashtable]$Tenant)
+    # Mocks Graph and the PowerShell cmdlets with $Tenant (from New-CopilotFakeTenant, perhaps changed).
+    # Call inside It/BeforeAll. An unknown URL fails as Graph would, with a 404; a cmdlet missing from
+    # $Tenant.Cmdlets fails as PowerShell would when its module isn't loaded. -NotConnected leaves
+    # those services (SharePoint, Purview, ExchangeOnline) unconnected.
+    param([Parameter(Mandatory)][hashtable]$Tenant, [string[]]$NotConnected = @())
     $script:CopilotFake = $Tenant
+    & (Get-Module TenantAssessment) {
+        param($Off)
+        foreach ($k in @($script:Connected.Keys)) { $script:Connected[$k] = $k -notin $Off }
+        $script:ConnectionNote = @{}
+    } $NotConnected
+    Mock -ModuleName TenantAssessment Invoke-TACmdletCore {
+        if ($script:CopilotFake.Cmdlets.ContainsKey($Name)) { return $script:CopilotFake.Cmdlets[$Name] }
+        throw [System.Management.Automation.CommandNotFoundException]::new("The term '$Command' is not recognized as a name of a cmdlet.")
+    }
     Mock -ModuleName TenantAssessment Invoke-TAGraph {
         $path = $Uri -replace '^https://graph\.microsoft\.com/', ''
         if ($script:CopilotFake.Graph.ContainsKey($path)) { return $script:CopilotFake.Graph[$path] }

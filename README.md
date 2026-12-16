@@ -88,19 +88,29 @@ the rest still run.
 A second set of read-only checks asks whether the tenant is safe to switch on Microsoft 365
 Copilot and agents. Copilot answers from whatever a user can already open, so these look for
 oversharing, missing sensitivity labels and stale content. The plan, with every check, is in
-[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). The Graph checks are built;
-checks that need Purview, Exchange Online or SharePoint PowerShell, and the readiness report, come
-next. Tested against made-up fixture data only.
+[docs/copilot-readiness/plan.md](docs/copilot-readiness/plan.md). All 15 checks are built; the
+optional sharing scan and the readiness report come next. Tested against made-up fixture data only.
 
 ```powershell
 Import-Module ./TenantAssessment
-Connect-CopilotReadiness                          # delegated, as a Global Reader
+# Graph, plus Security & Compliance and Exchange Online (Global Reader is enough for all three)
+Connect-CopilotReadiness -Organization contoso.onmicrosoft.com
 Invoke-CopilotReadiness | Format-Table Id, Status, Title, Detail -Wrap
 ```
 
-Or app-only with a certificate:
-`Connect-CopilotReadiness -TenantId <tenant> -ClientId <app id> -CertificateThumbprint <thumbprint>`
-(the thumbprint reads the Windows certificate store; elsewhere pass `-Certificate`).
+Add `-SharePointAdminUrl https://contoso-admin.sharepoint.com` for the four checks that need
+SharePoint Online PowerShell (see the warning below). Unattended, with a certificate:
+
+```powershell
+Connect-CopilotReadiness -TenantId <tenant id> -ClientId <app id> -CertificateThumbprint <thumbprint> `
+    -Organization contoso.onmicrosoft.com -SharePointAdminUrl https://contoso-admin.sharepoint.com
+```
+
+The thumbprint reads the Windows certificate store; elsewhere pass `-Certificate`. Each PowerShell
+service is optional: one that isn't asked for, or won't connect, turns its checks into **Not
+assessed** with the reason, and the rest still run.
+
+### Graph checks
 
 | Id | Check | Graph API | Permission | Licence |
 | --- | --- | --- | --- | --- |
@@ -113,11 +123,48 @@ Or app-only with a certificate:
 | CPR-10 | Labels for groups and sites | `GET /groupSettings`, labels as CPR-08 | GroupSettings.Read.All, SensitivityLabel.Read | as CPR-08, plus Entra ID P1 |
 | | Licence lookup (all checks) | `GET /subscribedSkus` | LicenseAssignment.Read.All | |
 
+### PowerShell checks
+
+Every cmdlet goes through one wrapper that runs only the eight `Get-` cmdlets below; anything else
+is refused, and a test reads the source to prove nothing can write.
+
+| Id | Check | Cmdlet | Service | Licence |
+| --- | --- | --- | --- | --- |
+| CPR-01 | External sharing level (OneDrive part) | `Get-SPOTenant` | SharePoint Online | |
+| CPR-02 | Default sharing link | `Get-SPOTenant` | SharePoint Online | |
+| CPR-03 | Anyone links expire | `Get-SPOTenant` | SharePoint Online | |
+| CPR-09 | Labels are published | `Get-LabelPolicy` | Security & Compliance | E3/E5, A3/A5 or Business Premium |
+| CPR-11 | DLP policies are enforced | `Get-DlpCompliancePolicy` | Security & Compliance | |
+| CPR-12 | DLP covers Microsoft 365 Copilot | `Get-DlpCompliancePolicy` | Security & Compliance | Microsoft 365 Copilot |
+| CPR-13 | Retention, including Copilot interactions | `Get-RetentionCompliancePolicy -DistributionDetail`, `Get-AppRetentionCompliancePolicy` | Security & Compliance | |
+| CPR-14 | Unified audit log is on | `Get-AdminAuditLogConfig` | Exchange Online | |
+| CPR-15 | Restricted Content Discovery | `Get-SPOSite -Limit All`, `Get-SPOTenantRestrictedSearchMode` | SharePoint Online | Microsoft 365 Copilot |
+
+Roles, from Microsoft Learn:
+
+| Service | Delegated | App-only (certificate) |
+| --- | --- | --- |
+| Security & Compliance PowerShell | Global Reader | Application permission **Exchange.ManageAsApp** on *Microsoft Exchange Online Protection*, admin consent, and the **Global Reader** role on the app |
+| Exchange Online PowerShell | Global Reader | **Exchange.ManageAsApp** on *Office 365 Exchange Online*, admin consent, and **Global Reader** on the app |
+| SharePoint Online PowerShell | **SharePoint Administrator** | SharePoint application permission **Sites.FullControl.All**, admin consent |
+
+**SharePoint Online PowerShell has no read-only role.** Learn says `Connect-SPOService` needs a
+SharePoint Administrator, and app-only access to the SharePoint admin APIs needs Sites.FullControl.All,
+"a broad permission, not a read-only scope". This tool only ever runs `Get-SPO` cmdlets, but the
+account or app could change settings, so it is optional: leave out `-SharePointAdminUrl` and CPR-02,
+CPR-03, CPR-15 and the OneDrive half of CPR-01 read Not assessed.
+
+Two details from Learn the code follows. `Get-AdminAuditLogConfig` is run in Exchange Online, loaded
+with the prefix `Exo`, because in Security & Compliance PowerShell `UnifiedAuditLogIngestionEnabled`
+is always False. And Exchange and Security & Compliance app-only certificates must use a CSP key,
+not CNG.
+
 Every permission is the read-only one Microsoft Learn names as least privileged, delegated or
 application. When the tenant lacks a check's licence, the check reads **Not assessed – needs
-&lt;licence&gt;** instead of failing, and makes none of its own Graph calls. A check that can't run (a missing
-permission) reads **Error** with the reason, and the rest carry on. Throttling is handled the same
-way as the main assessment: the Graph PowerShell SDK waits for `Retry-After`.
+&lt;licence&gt;** instead of failing, and makes none of its own calls. A missing PowerShell connection,
+module or role also reads **Not assessed**, with the reason. Any other failure reads **Error** with
+the reason, and the rest carry on. Throttling is handled the same way as the main assessment: the
+Graph PowerShell SDK waits for `Retry-After`.
 
 ## How it's built
 
@@ -140,9 +187,10 @@ policies that don't count as MFA for everyone, authentication strengths, paging,
 names only when asked for, and the report's layout.
 
 The Copilot readiness checks have their own tests against three made-up tenants (locked down, a
-typical school, wide open): every check against every tenant, the Not assessed path when a licence
-is missing, paging, caching, a 403 on one check and names only when asked for. CI runs all the
-tests, plus PSScriptAnalyzer, on each push.
+typical school, wide open): every check against every tenant, the Not assessed path when a licence,
+connection, module or role is missing, paging, caching, a 403 on one check, the cmdlet wrapper
+refusing anything but its `Get-` list, and names only when asked for. Graph and every cmdlet are
+mocked: no test calls Microsoft 365. CI runs all the tests, plus PSScriptAnalyzer, on each push.
 
 ## Notes
 

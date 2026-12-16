@@ -7,8 +7,8 @@ the ones Microsoft asks in its
 is content overshared, is sensitive content labelled, does DLP stop Copilot using it, and is old
 content cleared away.
 
-Status: **the Graph checks are built** (CPR-01 SharePoint part, 04–08, 10), tested against the
-made-up tenants below; the PowerShell-based checks come next. Nothing here has been run against a
+Status: **all 15 checks are built** (Graph in phase 2, PowerShell in phase 3), tested against the
+made-up tenants below; the sharing scan and the report come next. Nothing here has been run against a
 real tenant. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
 December 2026.
 
@@ -115,6 +115,29 @@ If the subscriptions can't be read, every check runs and its own result stands.
 17. **Group.Unified defaults.** With no settings object, Microsoft's defaults apply:
     `AllowGuestsToAccessGroups` and `AllowToAddGuests` are true, `EnableMIPLabels` false. Only
     `AllowGuestsToAccessGroups` works without Entra ID P1.
+18. **SharePoint app-only is not read-only either** (found in Phase 3). Learn's Zero Trust
+    Assessment permissions page says app-only access to the SharePoint admin APIs needs the
+    SharePoint application permission `Sites.FullControl.All`, "a broad permission, not a read-only
+    scope". So SharePoint PowerShell stays optional in both sign-in modes, and the README says so.
+19. **Exchange and Security & Compliance app-only roles.** Global Reader and Security Reader are
+    both supported for app-only in both services; the app also needs `Exchange.ManageAsApp` on
+    *Office 365 Exchange Online* (EXO) and on *Microsoft Exchange Online Protection* (S&C).
+    `-CertificateThumbprint` is Windows-only and reads the CurrentUser store.
+20. **Same-named cmdlet in two services.** `Get-AdminAuditLogConfig` exists in Exchange Online and
+    in Security & Compliance PowerShell, and only the Exchange Online one is right (difference 2).
+    The tool loads Exchange Online with `-Prefix Exo` and runs `Get-ExoAdminAuditLogConfig`, so it
+    can't pick up the wrong one.
+21. **Restricted Content Discovery has a report cmdlet, but it starts a job.**
+    `Start-SPORestrictedContentDiscoverabilityReport` would create a report, which a read-only tool
+    shouldn't do, so CPR-15 reads `RestrictContentOrgWideSearch` from `Get-SPOSite -Limit All`.
+    `-Limit` leaves some site properties unpopulated; `RestrictContentOrgWideSearch` isn't on
+    Learn's list of them.
+22. **DLP and retention licences.** Learn ties DLP for SharePoint, OneDrive, Exchange and Teams to
+    E3/A3 and above; the tool doesn't gate CPR-11 or CPR-13 on a licence, because an empty result
+    already says what matters (no policies). Only the Copilot-location checks (CPR-12, CPR-15) are
+    gated, on the Copilot licence. CPR-15 is gated on Copilot only, not on SharePoint Advanced
+    Management bought on its own: the tool doesn't look up SAM's service plan, so a tenant with SAM
+    but no Copilot reads Not assessed for it.
 
 ## What app-only Graph can't read
 
@@ -152,7 +175,7 @@ All names and domains are made up (`.example`).
 2. Graph checks: CPR-01 (SharePoint part), 04–08, 10, the licence lookup, **Not assessed**,
    optional certificate sign-in, permissions in the README (done).
 3. Purview, Exchange Online and SharePoint PowerShell: CPR-01 (OneDrive part), 02, 03, 09,
-   11–15; the `Get-*`-only cmdlet wrapper; roles in the README.
+   11–15; the `Get-*`-only cmdlet wrapper; roles in the README (done).
 4. Optional oversharing scan (`-ScanSharing`): per-site link counts and Everyone grants, top 20
    riskiest sites, `-MaxSites`, `-RedactSiteNames`, progress and resume. No file names in output.
 5. Readiness report: Ready / Ready with conditions / Not ready, with the rule shown; findings in
