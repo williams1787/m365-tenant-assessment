@@ -71,7 +71,7 @@ Describe 'The cmdlet wrapper' {
     It 'runs Exchange Online cmdlets by their prefixed name, so the Security & Compliance one is never used' {
         Use-CopilotFakeTenant (New-CopilotFakeTenant -Tenant LockedDown)
         $null = Invoke-CopilotReadiness -Only CPR-14
-        Should -Invoke -ModuleName TenantAssessment Invoke-TACmdletCore -ParameterFilter { $Name -eq 'Get-AdminAuditLogConfig' -and $Command -eq 'Get-ExoAdminAuditLogConfig' } -Times 1 -Exactly
+        Should -Invoke -ModuleName TenantAssessment Invoke-TACmdletCore -ParameterFilter { $Name -eq 'Get-AdminAuditLogConfig' -and $Command -eq 'Get-TAExoAdminAuditLogConfig' } -Times 1 -Exactly
     }
 
     It 'asks for retention policies with -DistributionDetail, which Learn says makes locations accurate' {
@@ -472,8 +472,15 @@ Describe 'Connect-CopilotReadiness' {
             $AppId -and $CertificateThumbprint -eq 'ABCDEF' -and $Organization -eq 'fabrikam.onmicrosoft.example' -and
             -not @($CommandName | Where-Object { $_ -notlike 'Get-*' }).Count -and $CommandName -contains 'Get-DlpCompliancePolicy'
         } -Times 1 -Exactly
-        Should -Invoke -ModuleName TenantAssessment Connect-ExchangeOnline -ParameterFilter { $Prefix -eq 'Exo' -and "$CommandName" -eq 'Get-AdminAuditLogConfig' } -Times 1 -Exactly
+        Should -Invoke -ModuleName TenantAssessment Connect-ExchangeOnline -ParameterFilter { $Prefix -eq 'TAExo' -and "$CommandName" -eq 'Get-AdminAuditLogConfig' } -Times 1 -Exactly
         InModuleScope TenantAssessment { $script:Connected.Purview -and $script:Connected.ExchangeOnline -and -not $script:Connected.SharePoint } | Should -BeTrue
+    }
+
+    It 'never uses EXO as the prefix, which ExchangeOnlineManagement refuses' {
+        # Connect-ExchangeOnline throws "Prefix 'EXO' is a reserved Prefix" for EXO in any case.
+        $prefix = InModuleScope TenantAssessment { $script:CmdletPrefix.ExchangeOnline }
+        $prefix | Should -Not -Be 'EXO'   # -Be ignores case, as the module does
+        $prefix | Should -Match '^[A-Za-z0-9]+$'
     }
 
     It 'with -SharePointAdminUrl, connects SharePoint with the same certificate' {

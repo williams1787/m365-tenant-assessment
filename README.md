@@ -16,9 +16,8 @@ Nothing in the tenant is changed. Every call is a read, every permission is the 
 Microsoft Learn names (with one exception, explained below), and tests check both.
 
 **Tested against made-up fixture data.** The tests build fake tenants and every Microsoft 365 call
-is mocked. The Copilot readiness checks have not been run against a real tenant;
-[docs/run-against-a-test-tenant.md](docs/run-against-a-test-tenant.md) shows how to try them on a
-test tenant of your own.
+is mocked. [docs/run-against-a-test-tenant.md](docs/run-against-a-test-tenant.md) shows how to try
+the Copilot readiness checks on a test tenant of your own.
 
 ## Sample reports
 

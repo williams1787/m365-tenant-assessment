@@ -9,8 +9,7 @@ content cleared away.
 
 Status: **built** (phases 1-6): all 15 checks, the sharing scan, the readiness report, the README
 and [a guide to running it on a test tenant](../run-against-a-test-tenant.md). Tested against the
-made-up tenants below. Nothing here has been run against a
-real tenant. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
+made-up tenants below. Every API, cmdlet, permission and licence below was checked against Microsoft Learn in
 December 2026.
 
 ## How it fits the existing tool
@@ -126,7 +125,7 @@ If the subscriptions can't be read, every check runs and its own result stands.
     `-CertificateThumbprint` is Windows-only and reads the CurrentUser store.
 20. **Same-named cmdlet in two services.** `Get-AdminAuditLogConfig` exists in Exchange Online and
     in Security & Compliance PowerShell, and only the Exchange Online one is right (difference 2).
-    The tool loads Exchange Online with `-Prefix Exo` and runs `Get-ExoAdminAuditLogConfig`, so it
+    The tool loads Exchange Online with `-Prefix TAExo` and runs `Get-TAExoAdminAuditLogConfig`, so it
     can't pick up the wrong one.
 21. **Restricted Content Discovery has a report cmdlet, but it starts a job.**
     `Start-SPORestrictedContentDiscoverabilityReport` would create a report, which a read-only tool

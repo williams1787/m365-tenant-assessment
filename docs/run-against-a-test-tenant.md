@@ -1,6 +1,6 @@
 # Run it against a test tenant
 
-The Copilot readiness checks have only been tested against made-up fixture data. This guide is for
+The tests for the Copilot readiness checks use only made-up fixture data. This guide is for
 trying them on a real Microsoft 365 tenant that you own and can experiment with. Every step comes
 from Microsoft Learn (links below), as of December 2026.
 
