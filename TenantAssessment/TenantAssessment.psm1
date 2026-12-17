@@ -89,7 +89,8 @@ $script:CopilotCmdlets = [ordered]@{
 }
 # Exchange Online's cmdlets are loaded with a prefix: Get-AdminAuditLogConfig also exists in
 # Security & Compliance PowerShell, where UnifiedAuditLogIngestionEnabled always reads False.
-$script:CmdletPrefix = @{ ExchangeOnline = 'Exo' }
+# Not 'EXO': ExchangeOnlineManagement reserves that prefix for its own REST cmdlets and refuses it.
+$script:CmdletPrefix = @{ ExchangeOnline = 'TAExo' }
 $script:Sources = @{
     SharePoint     = 'SharePoint Online PowerShell (Connect-CopilotReadiness -SharePointAdminUrl)'
     Purview        = 'Security & Compliance PowerShell (Connect-CopilotReadiness -Organization)'
