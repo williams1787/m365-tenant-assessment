@@ -248,6 +248,13 @@ function Get-TAProp($Object, [string]$Name) {
 
 function Get-CPRData([string]$Path, [switch]$Single) { Get-TAData "$script:GraphRoot/$Path" -Single:$Single }
 
+function Test-CPRRedirectRow($Site) {
+    # True for a row of the site usage report that is only a redirect. SharePoint leaves one at the old
+    # address when a site is renamed or moved. The report doesn't name them: they are the rows with no
+    # template, no files and no activity. Counted as sites, they inflate the inactive total.
+    -not (Get-TAValue $Site 'rootWebTemplate') -and -not (Get-TAValue $Site 'fileCount') -and -not (Get-TAValue $Site 'lastActivityDate')
+}
+
 function Get-CPRServicePlan {
     # The service plans the tenant's active subscriptions bring, or $null if they can't be read.
     try { $skus = @(Get-CPRData $script:CopilotPaths.Skus) } catch { return $null }
@@ -619,7 +626,7 @@ $script:CopilotChecks = @(
         Recommendation = 'Archive or delete sites nobody has used for six months, after checking with their owners. Old content gives Copilot out-of-date answers and keeps old permissions alive.'
         Reference = 'https://learn.microsoft.com/sharepoint/site-lifecycle-management'
         Run = {
-            $sites = @(Get-CPRData $script:CopilotPaths.SiteUsage | Where-Object { -not (Get-TAValue $_ 'isDeleted') })
+            $sites = @(Get-CPRData $script:CopilotPaths.SiteUsage | Where-Object { -not (Get-TAValue $_ 'isDeleted') -and -not (Test-CPRRedirectRow $_) })
             if (-not $sites) { return @{ Status = 'Info'; Detail = 'No SharePoint sites in the usage report.' } }
             $cut = $script:Now.AddDays(-180)
             $stale = @($sites | Where-Object { $d = Get-TAValue $_ 'lastActivityDate'; -not $d -or [datetime]$d -lt $cut })
@@ -748,7 +755,8 @@ $script:CopilotChecks = @(
         Recommendation = 'While site permissions are being fixed, turn on Restricted Content Discovery for overshared sites so Copilot and org-wide search leave them out. Restricted SharePoint Search is retiring: move to RCD.'
         Reference = 'https://learn.microsoft.com/sharepoint/restricted-content-discovery'
         Run = {
-            $sites = @(Invoke-TACmdlet 'Get-SPOSite' -Parameters @{ Limit = 'All' })
+            # Get-SPOSite also returns the redirects left at old addresses; they aren't sites to restrict.
+            $sites = @(Invoke-TACmdlet 'Get-SPOSite' -Parameters @{ Limit = 'All' } | Where-Object { "$(Get-TAProp $_ 'Template')" -notlike 'REDIRECTSITE*' })
             $rcd = @($sites | Where-Object { Get-TAProp $_ 'RestrictContentOrgWideSearch' })
             $mode = "$(Get-TAProp @(Invoke-TACmdlet 'Get-SPOTenantRestrictedSearchMode')[0] 'Mode')"
             $detail = "Restricted Content Discovery is on for $($rcd.Count) of $($sites.Count) sites."
