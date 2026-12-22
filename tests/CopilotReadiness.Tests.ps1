@@ -268,6 +268,28 @@ Describe 'Edge cases' {
         (Invoke-CopilotReadiness -Only CPR-07).Detail | Should -BeLike '4 of 10 sites (40%)*'
     }
 
+    It 'leaves redirects from renamed sites out of the inactive count' {
+        $t = New-CopilotFakeTenant -Tenant WideOpen
+        $redirects = @(1..30 | ForEach-Object { @{ siteId = "redirect-$_"; siteUrl = ''; isDeleted = $false; lastActivityDate = $null; rootWebTemplate = ''; fileCount = 0 } })
+        $t.Graph[$script:CopilotGraphPaths.SiteUsage]['value'] += $redirects
+        Use-CopilotFakeTenant $t
+        (Invoke-CopilotReadiness -Only CPR-07).Detail | Should -BeLike '14 of 20 sites (70%)*'
+    }
+
+    It 'still counts a site with no template when it holds files' {
+        $t = New-CopilotFakeTenant -Tenant WideOpen
+        $t.Graph[$script:CopilotGraphPaths.SiteUsage]['value'] += @{ siteId = 'odd'; siteUrl = ''; isDeleted = $false; lastActivityDate = $null; rootWebTemplate = ''; fileCount = 10 }
+        Use-CopilotFakeTenant $t
+        (Invoke-CopilotReadiness -Only CPR-07).Detail | Should -BeLike '15 of 21 sites *'
+    }
+
+    It 'leaves redirects out of the Restricted Content Discovery total' {
+        $t = New-CopilotFakeTenant -Tenant LockedDown
+        $t.Cmdlets['Get-SPOSite'] += [pscustomobject]@{ Url = 'https://fabrikam.sharepoint.example/sites/OldName'; Template = 'RedirectSite#0'; RestrictContentOrgWideSearch = $false }
+        Use-CopilotFakeTenant $t
+        (Invoke-CopilotReadiness -Only CPR-15).Detail | Should -Be 'Restricted Content Discovery is on for 3 of 30 sites.'
+    }
+
     It 'reports a tenant with no groups or sites for information only' {
         $t = New-CopilotFakeTenant -Tenant LockedDown
         $t.Graph[$script:CopilotGraphPaths.Groups] = @{ value = @() }
